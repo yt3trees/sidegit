@@ -109,6 +109,17 @@
               <span class="menu-check"></span><span>Windows 起動時に自動起動</span>
             </button>
             <div class="menu-sep"></div>
+            <div class="menu-label">タブを収納する端</div>
+            <button class="menu-item" type="button" role="menuitemradio" data-dock-side="auto">
+              <span class="menu-check"></span><span>自動 (近い方の端)</span>
+            </button>
+            <button class="menu-item" type="button" role="menuitemradio" data-dock-side="right">
+              <span class="menu-check"></span><span>右端</span>
+            </button>
+            <button class="menu-item" type="button" role="menuitemradio" data-dock-side="left">
+              <span class="menu-check"></span><span>左端</span>
+            </button>
+            <div class="menu-sep"></div>
             <button class="menu-item" type="button" role="menuitem" id="menuPalette">
               <span class="menu-check"></span><span>コマンドパレット</span><kbd>Ctrl+K</kbd>
             </button>
@@ -1600,12 +1611,26 @@ async function setDocked(docked) {
   if (docked) playDockIntro();
   if (isTauri) {
     try {
-      const edge = await invoke('set_window_docked', { docked });
+      const pref = dockSidePref();
+      const edge = await invoke('set_window_docked', { docked, edge: pref === 'auto' ? null : pref });
       document.body.classList.toggle('dock-left', edge === 'left');
     } catch (e) {
       showError(e);
     }
   }
+}
+
+function dockSidePref() {
+  const v = loadSettings().dockSide;
+  return v === 'left' || v === 'right' ? v : 'auto';
+}
+
+const DOCK_SIDE_LABEL = { auto: '自動 (近い方の端)', right: '右端', left: '左端' };
+
+function setDockSidePref(side) {
+  saveSettings({ dockSide: side });
+  renderMenu();
+  showToast(`タブを収納する端: ${DOCK_SIDE_LABEL[side]}`);
 }
 
 // タブが画面端から「にゅっ」と湧き出るアニメーションを再生する
@@ -1874,6 +1899,13 @@ function renderMenu() {
   item.setAttribute('aria-checked', String(Boolean(s.autoFetch)));
   item.querySelector('.menu-check').textContent = s.autoFetch ? '✓' : '';
 
+  const side = dockSidePref();
+  document.querySelectorAll('[data-dock-side]').forEach((el) => {
+    const on = el.dataset.dockSide === side;
+    el.setAttribute('aria-checked', String(on));
+    el.querySelector('.menu-check').textContent = on ? '●' : '';
+  });
+
   const autoStartItem = $('menuAutoStart');
   autoStartItem.setAttribute('aria-checked', String(Boolean(state.autoStart)));
   autoStartItem.querySelector('.menu-check').textContent = state.autoStart ? '✓' : '';
@@ -2014,6 +2046,8 @@ function paletteCommands() {
     { label: '画面端に隠す', hint: 'コマンド', run: () => setDocked(true) },
     { label: 'リポジトリを追加', hint: 'コマンド', run: handleOpenRepo },
     { label: 'Windows 起動時に自動起動を切り替え', hint: state.autoStart ? '現在: ON' : '現在: OFF', run: toggleAutoStart },
+    { label: 'タブを右端に収納', hint: dockSidePref() === 'right' ? '現在の設定' : '収納する端', run: () => { setDockSidePref('right'); setDocked(true); } },
+    { label: 'タブを左端に収納', hint: dockSidePref() === 'left' ? '現在の設定' : '収納する端', run: () => { setDockSidePref('left'); setDocked(true); } },
     { label: '再読み込み', hint: 'コマンド', run: () => refreshAll() },
   ];
   const repos = state.repos.map((p) => ({ label: basename(p), hint: p === state.currentRepo ? 'リポジトリ (現在)' : 'リポジトリ', detail: p, run: () => selectRepo(p) }));
@@ -2241,6 +2275,9 @@ function bindEvents() {
   });
   $('menuAutoStart').addEventListener('click', () => {
     toggleAutoStart();
+  });
+  document.querySelectorAll('[data-dock-side]').forEach((el) => {
+    el.addEventListener('click', () => setDockSidePref(el.dataset.dockSide));
   });
   $('menuPalette').addEventListener('click', () => { closeMenu(); openPalette(); });
   $('menuShortcuts').addEventListener('click', () => { closeMenu(); showShortcuts(); });

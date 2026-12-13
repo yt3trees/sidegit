@@ -833,11 +833,13 @@ fn apply_dock_chrome(window: &WebviewWindow, docked: bool) {
     }
 }
 
-/// エッジタブとして吸着する。y_override (物理座標) があればその高さに置く
+/// エッジタブとして吸着する。y_override (物理座標) があればその高さに置く。
+/// edge_pref が "left" / "right" ならその端に、それ以外はウィンドウの位置から自動で決める
 fn dock_window_internal(
     window: &WebviewWindow,
     state: &DockState,
     y_override: Option<i32>,
+    edge_pref: Option<&str>,
 ) -> Result<String, String> {
     let scale = window.scale_factor().unwrap_or(1.0);
     let size = window.outer_size().map_err(|e| e.to_string())?;
@@ -870,7 +872,12 @@ fn dock_window_internal(
         let mon_h = m_size.height as f64 / scale;
         let center_x = cur_x + cur_w / 2.0;
 
-        if center_x < mon_x + mon_w / 2.0 {
+        let go_left = match edge_pref {
+            Some("left") => true,
+            Some("right") => false,
+            _ => center_x < mon_x + mon_w / 2.0,
+        };
+        if go_left {
             *edge_guard = "left".to_string();
             target_x = mon_x;
         } else {
@@ -960,6 +967,7 @@ fn set_window_docked(
     window: WebviewWindow,
     state: State<'_, DockState>,
     docked: bool,
+    edge: Option<String>,
 ) -> Result<String, String> {
     if docked {
         if let Some(diff_win) = app.get_webview_window("diff") {
@@ -970,7 +978,7 @@ fn set_window_docked(
         *sup = Instant::now() + Duration::from_millis(450);
     }
     if docked {
-        dock_window_internal(&window, &state, None)
+        dock_window_internal(&window, &state, None, edge.as_deref())
     } else {
         undock_window_internal(&window, &state)
     }
@@ -1171,12 +1179,12 @@ pub fn run() {
                 if let Ok(mut sup) = app.state::<DockState>().suppress_snap_until.lock() {
                     *sup = Instant::now() + Duration::from_millis(500);
                 }
-                let mut restore_docked: Option<i32> = None;
+                let mut restore_docked: Option<(i32, Option<String>)> = None;
                 let restored = if let Some(saved) = load_window_state(app.handle()) {
                     if is_visible_on_any_monitor(&main_win, &saved) {
                         let _ = apply_physical_bounds(&main_win, saved.x, saved.y, saved.width, saved.height);
                         if saved.docked {
-                            restore_docked = Some(saved.dock_y.unwrap_or(saved.y));
+                            restore_docked = Some((saved.dock_y.unwrap_or(saved.y), saved.dock_edge.clone()));
                         }
                         if let Ok(mut latest) = app.state::<WindowPersistState>().latest.lock() {
                             *latest = Some(saved);
@@ -1192,9 +1200,13 @@ pub fn run() {
                     let _ = main_win.center();
                 }
                 let docked_ok = match restore_docked {
-                    Some(dock_y) => {
-                        dock_window_internal(&main_win, &app.state::<DockState>(), Some(dock_y)).is_ok()
-                    }
+                    Some((dock_y, dock_edge)) => dock_window_internal(
+                        &main_win,
+                        &app.state::<DockState>(),
+                        Some(dock_y),
+                        dock_edge.as_deref(),
+                    )
+                    .is_ok(),
                     None => false,
                 };
                 if docked_ok {

@@ -648,6 +648,12 @@ body.is-docked .dock-handle {
   color: var(--text-dim);
 }
 
+.menu-label {
+  padding: 4px 8px 2px 28px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
 .menu-sep {
   height: 1px;
   background: var(--border-subtle);
