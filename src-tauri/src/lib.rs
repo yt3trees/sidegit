@@ -1106,13 +1106,77 @@ struct WatchThrottle {
     pending: bool,
 }
 
-/// .gitignore で無視されるパスかを `git check-ignore` で調べる (ディレクトリ単位で結果をキャッシュ)
+/// 常駐させる `git check-ignore --stdin` プロセス (パスごとに git を起動すると、セキュリティソフト入りの PC で非常に遅い)
+struct CheckIgnoreProc {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl CheckIgnoreProc {
+    fn spawn(root: &Path) -> Option<Self> {
+        use std::process::Stdio;
+        let mut cmd = std::process::Command::new("git");
+        cmd.args(["check-ignore", "--stdin", "-z", "-v", "-n"])
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let mut child = cmd.spawn().ok()?;
+        let stdin = child.stdin.take()?;
+        let stdout = std::io::BufReader::new(child.stdout.take()?);
+        Some(Self { child, stdin, stdout })
+    }
+
+    /// 1 パスを問い合わせる。応答は NUL 区切りの 4 フィールド (source, linenum, pattern, pathname)。
+    /// source が空なら一致なし、pattern が ! で始まる場合は否定パターンなので無視されない。
+    fn query(&mut self, arg: &str) -> Option<bool> {
+        use std::io::{BufRead, Write};
+        self.stdin.write_all(arg.as_bytes()).ok()?;
+        self.stdin.write_all(&[0]).ok()?;
+        self.stdin.flush().ok()?;
+        let mut fields: Vec<Vec<u8>> = Vec::with_capacity(4);
+        for _ in 0..4 {
+            let mut buf = Vec::new();
+            let n = self.stdout.read_until(0, &mut buf).ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.pop();
+            fields.push(buf);
+        }
+        Some(!fields[0].is_empty() && !fields[2].starts_with(b"!"))
+    }
+}
+
+impl Drop for CheckIgnoreProc {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// .gitignore で無視されるパスかを常駐の `git check-ignore` で調べる (ディレクトリ単位で結果をキャッシュ)
 struct IgnoreChecker {
     root: PathBuf,
     cache: Mutex<HashMap<PathBuf, bool>>,
+    proc: Mutex<Option<CheckIgnoreProc>>,
 }
 
 impl IgnoreChecker {
+    fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            cache: Mutex::new(HashMap::new()),
+            proc: Mutex::new(None),
+        }
+    }
+
     fn check(&self, rel: &Path, is_dir: bool) -> bool {
         if let Ok(cache) = self.cache.lock() {
             if let Some(v) = cache.get(rel) {
@@ -1123,20 +1187,30 @@ impl IgnoreChecker {
         if is_dir {
             arg.push('/');
         }
-        let mut cmd = std::process::Command::new("git");
-        cmd.args(["check-ignore", "-q", "--", &arg]).current_dir(&self.root);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
-        // 終了コード 0 = 無視される、1 = 無視されない、それ以外 (エラー) は無視しない扱い
-        let ignored = cmd.status().map(|st| st.code() == Some(0)).unwrap_or(false);
-        if let Ok(mut cache) = self.cache.lock() {
-            if cache.len() > 20_000 {
-                cache.clear();
+        // 失敗 (プロセス異常終了など) は無視しない扱い。次回は起動し直す
+        let result = match self.proc.lock() {
+            Ok(mut guard) => {
+                if guard.is_none() {
+                    *guard = CheckIgnoreProc::spawn(&self.root);
+                }
+                match guard.as_mut().map(|p| p.query(&arg)) {
+                    Some(Some(v)) => Some(v),
+                    _ => {
+                        *guard = None;
+                        None
+                    }
+                }
             }
-            cache.insert(rel.to_path_buf(), ignored);
+            Err(_) => None,
+        };
+        let ignored = result.unwrap_or(false);
+        if result.is_some() {
+            if let Ok(mut cache) = self.cache.lock() {
+                if cache.len() > 20_000 {
+                    cache.clear();
+                }
+                cache.insert(rel.to_path_buf(), ignored);
+            }
         }
         ignored
     }
@@ -1168,6 +1242,10 @@ impl IgnoreChecker {
     fn clear(&self) {
         if let Ok(mut cache) = self.cache.lock() {
             cache.clear();
+        }
+        // 常駐プロセスは ignore ファイルを読み込み済みなので、作り直して最新の内容を反映する
+        if let Ok(mut proc) = self.proc.lock() {
+            *proc = None;
         }
     }
 }
@@ -1210,10 +1288,7 @@ fn watch_repo(
         last: Instant::now() - Duration::from_secs(5),
         pending: false,
     }));
-    let checker = IgnoreChecker {
-        root: PathBuf::from(&repo_path),
-        cache: Mutex::new(HashMap::new()),
-    };
+    let checker = IgnoreChecker::new(PathBuf::from(&repo_path));
     let app_handle = app.clone();
 
     let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {

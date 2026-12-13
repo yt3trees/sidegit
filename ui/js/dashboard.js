@@ -272,7 +272,21 @@
   injectUi();
   startBgFetch();
   // Initial baseline summary (also feeds the tray tooltip) once repos are loaded.
-  setTimeout(() => refreshSummary(), 1500);
+  // 現在のリポジトリの初回表示 (status / ログ) が終わってから取得する。
+  // 全リポジトリ分の git を起動時に並べると、セキュリティソフト入りの PC で表示が遅れる。
+  const startSummary = () => setTimeout(() => refreshSummary(), 1500);
+  if (state.status || !state.currentRepo) startSummary();
+  else {
+    let started = false;
+    const onFirstRender = () => {
+      if (started) return;
+      started = true;
+      document.removeEventListener('sidegit:render', onFirstRender);
+      startSummary();
+    };
+    document.addEventListener('sidegit:render', onFirstRender);
+    setTimeout(onFirstRender, 15000); // 読み込みが失敗しても、サマリー自体は最終的に取得する
+  }
 
   S.repoStatusHtml = repoStatusHtml;
   S.onRepoPopoverOpen = () => { renderRepoStatus(); refreshSummary(); };
