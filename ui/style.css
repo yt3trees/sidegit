@@ -1758,6 +1758,13 @@ body.is-mini .sidebar {
   padding-bottom: 18px;
 }
 
+/* unified: 横スクロール時も背景色が全行で最長行の幅まで続くようにする */
+.diff-body:has(.diff-line:not(.split)) {
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr);
+  align-content: start;
+}
+
 .diff-empty {
   padding: 36px 20px;
   text-align: center;
