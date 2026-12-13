@@ -39,6 +39,21 @@ pub fn ctx_reveal_in_explorer(repo_path: String, file_path: String) -> Result<()
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        // 削除済みファイルなど存在しない場合は、存在する最も近い親フォルダを開く
+        if !p.exists() {
+            let mut dir = p.parent();
+            while let Some(d) = dir {
+                if d.is_dir() {
+                    std::process::Command::new("explorer")
+                        .arg(d)
+                        .spawn()
+                        .map_err(|e| e.to_string())?;
+                    return Ok(());
+                }
+                dir = d.parent();
+            }
+            return Err("フォルダが見つかりません".into());
+        }
         // explorer は /select,<path> を 1 引数として渡す必要がある
         std::process::Command::new("explorer")
             .raw_arg(format!("/select,\"{}\"", p.display()))

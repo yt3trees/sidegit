@@ -145,6 +145,21 @@
     return items;
   }
 
+  function commitFileMenuItems(row) {
+    const path = row._commitFile.path;
+    return [
+      { label: 'Diff を開く', action: () => row._actions.open() },
+      { separator: true },
+      {
+        label: 'エクスプローラーで表示',
+        action: () => invoke('ctx_reveal_in_explorer', { repoPath: state.currentRepo, filePath: path }).catch((e) => showError(e)),
+      },
+      { separator: true },
+      { label: '相対パスをコピー', action: async () => { await copyText(path); showToast('相対パスをコピーしました', 'success'); } },
+      { label: '絶対パスをコピー', action: async () => { await copyText(joinAbs(path)); showToast('絶対パスをコピーしました', 'success'); } },
+    ];
+  }
+
   // -------------------------------------------------------------------------
   // Commit rows
   // -------------------------------------------------------------------------
@@ -284,6 +299,13 @@
   const graph = document.getElementById('graphList');
   if (graph) {
     graph.addEventListener('contextmenu', (e) => {
+      const fileRow = e.target.closest('.commit-file-row');
+      if (fileRow && fileRow._commitFile && hasRepo()) {
+        e.preventDefault();
+        e.stopPropagation();
+        Menu.show(e, commitFileMenuItems(fileRow));
+        return;
+      }
       const row = e.target.closest('.commit-row');
       if (!row || !row._commit || !hasRepo()) return;
       e.preventDefault();

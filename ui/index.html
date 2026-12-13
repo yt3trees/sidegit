@@ -1472,6 +1472,7 @@ function renderGraph() {
             <span class="file-status st-${escapeHtml(statusClass(cf.status))}" title="${escapeHtml(statusTitle(cf.status))}">${escapeHtml(cf.status)}</span>
           `;
           fRow._actions = { open: () => openCommitFileDiff(c, cf) };
+          fRow._commitFile = cf;
           fRow.addEventListener('click', (e) => {
             e.stopPropagation();
             openCommitFileDiff(c, cf);
