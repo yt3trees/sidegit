@@ -1,3 +1,279 @@
-// Feature: ctxmenu. Uses window.SideGit (see index.html).
+// Feature: ctxmenu - 変更ファイル行 / コミット行の右クリックメニュー。 Uses window.SideGit (see index.html).
 (() => {
+  const SG = window.SideGit;
+  const Menu = window.SideGitContextMenu;
+  if (!SG || !Menu) return;
+  const { invoke, state, showToast, showError, askChoice, copyText, refreshAll } = SG;
+
+  const hasRepo = () => Boolean(state.currentRepo);
+
+  // -------------------------------------------------------------------------
+  // Reusable text prompt dialog: promptText({title, message, placeholder, value}) -> string | null
+  // -------------------------------------------------------------------------
+  function promptText({ title = '', message = '', placeholder = '', value = '', allowEmpty = false } = {}) {
+    return new Promise((resolve) => {
+      const back = document.createElement('div');
+      back.className = 'modal-backdrop open ctxmenu-prompt';
+      back.setAttribute('role', 'dialog');
+      back.setAttribute('aria-modal', 'true');
+      back.innerHTML = `
+        <div class="modal">
+          <div class="modal-title"></div>
+          <div class="modal-message"></div>
+          <input type="text" class="prompt-input" spellcheck="false" autocomplete="off">
+          <div class="modal-buttons">
+            <button type="button" class="modal-btn" data-r="cancel">キャンセル</button>
+            <button type="button" class="modal-btn primary" data-r="ok">OK</button>
+          </div>
+        </div>`;
+      back.querySelector('.modal-title').textContent = title;
+      const msg = back.querySelector('.modal-message');
+      msg.textContent = message;
+      if (!message) msg.style.display = 'none';
+      const input = back.querySelector('.prompt-input');
+      input.placeholder = placeholder;
+      input.value = value;
+      let done = false;
+      const finish = (v) => {
+        if (done) return;
+        done = true;
+        document.removeEventListener('keydown', onKey, true);
+        back.remove();
+        resolve(v);
+      };
+      const submit = () => {
+        const v = input.value.trim();
+        if (v || allowEmpty) finish(v);
+        else input.focus();
+      };
+      function onKey(e) {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(null); }
+        else if (e.key === 'Enter' && document.activeElement === input) { e.preventDefault(); e.stopPropagation(); submit(); }
+      }
+      document.addEventListener('keydown', onKey, true);
+      back.querySelector('[data-r="ok"]').addEventListener('click', submit);
+      back.querySelector('[data-r="cancel"]').addEventListener('click', () => finish(null));
+      back.addEventListener('mousedown', (e) => { if (e.target === back) finish(null); });
+      document.body.appendChild(back);
+      input.focus();
+      input.select();
+    });
+  }
+  SG.promptText = promptText;
+
+  async function mutate(fn, okMsg, errPrefix) {
+    try {
+      await fn();
+      await refreshAll(true);
+      if (okMsg) showToast(okMsg, 'success');
+      return true;
+    } catch (err) {
+      showError(err, errPrefix);
+      return false;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Changed file rows
+  // -------------------------------------------------------------------------
+  const joinAbs = (rel) => {
+    const base = state.currentRepo.replace(/[\\/]+$/, '');
+    return `${base}\\${rel.replace(/\//g, '\\')}`;
+  };
+
+  async function addIgnore(pattern) {
+    try {
+      const added = await invoke('ctx_add_to_gitignore', { repoPath: state.currentRepo, pattern });
+      await refreshAll(true);
+      showToast(added ? `.gitignore に追加しました: ${pattern}` : `既に .gitignore にあります: ${pattern}`, added ? 'success' : 'info');
+    } catch (err) {
+      showError(err, '.gitignore に追加できませんでした');
+    }
+  }
+
+  function fileMenuItems(row) {
+    const f = row._file;
+    const group = row.dataset.group;
+    const staged = group === 's';
+    const path = f.path;
+    const items = [];
+    items.push({
+      label: staged ? 'ステージ解除' : 'ステージ',
+      action: () => row._actions.toggleStage(),
+    });
+    if (!staged && row._actions.discard) {
+      items.push({ label: f.workStatus === 'U' ? 'ファイルを削除 (変更を破棄)' : '変更を破棄', danger: true, action: () => row._actions.discard() });
+    }
+    items.push({ separator: true });
+    items.push({ label: 'Diff を開く', action: () => row._actions.open() });
+    if (typeof SG.openFileHistory === 'function') items.push({ label: 'ファイル履歴', action: () => SG.openFileHistory(path) });
+    if (typeof SG.openBlame === 'function') items.push({ label: 'Blame', action: () => SG.openBlame(path) });
+    items.push({ separator: true });
+    items.push({
+      label: 'エクスプローラーで表示',
+      action: () => invoke('ctx_reveal_in_explorer', { repoPath: state.currentRepo, filePath: path }).catch((e) => showError(e)),
+    });
+    items.push({
+      label: '既定のアプリで開く',
+      action: () => invoke('ctx_open_default', { repoPath: state.currentRepo, filePath: path }).catch((e) => showError(e)),
+    });
+    items.push({ separator: true });
+    items.push({ label: '相対パスをコピー', action: async () => { await copyText(path); showToast('相対パスをコピーしました', 'success'); } });
+    items.push({ label: '絶対パスをコピー', action: async () => { await copyText(joinAbs(path)); showToast('絶対パスをコピーしました', 'success'); } });
+    if (f.workStatus === 'U' && !staged) {
+      items.push({ separator: true });
+      items.push({ label: '.gitignore に追加', action: () => addIgnore(`/${path}`) });
+      const slash = path.lastIndexOf('/');
+      if (slash > 0) {
+        const dir = path.slice(0, slash);
+        items.push({ label: `.gitignore に追加 (フォルダ: /${dir}/)`, action: () => addIgnore(`/${dir}/`) });
+      }
+      const name = slash >= 0 ? path.slice(slash + 1) : path;
+      const dot = name.lastIndexOf('.');
+      if (dot > 0 && dot < name.length - 1) {
+        items.push({ label: `.gitignore に追加 (拡張子: *${name.slice(dot)})`, action: () => addIgnore(`*${name.slice(dot)}`) });
+      }
+    }
+    return items;
+  }
+
+  // -------------------------------------------------------------------------
+  // Commit rows
+  // -------------------------------------------------------------------------
+  async function conflictDialog(kind, label, detail) {
+    const r = await askChoice({
+      title: `${label}で競合が発生しました`,
+      message: `${detail.replace(/^CONFLICT:/, '').trim()}\n\n競合を解消してコミットするか、操作を中止 (--abort) してください。`,
+      buttons: [
+        { label: '閉じる (手動で解消)', value: null, autofocus: true },
+        { label: `${label}を中止`, value: 'abort', kind: 'danger' },
+      ],
+    });
+    if (r === 'abort') {
+      await mutate(() => invoke('ctx_abort_op', { repoPath: state.currentRepo, kind }), `${label}を中止しました`, '中止できませんでした');
+    } else {
+      await refreshAll(true);
+    }
+  }
+
+  async function pickOrRevert(c, cmd, kind, label) {
+    const ok = await askChoice({
+      title: `${label}しますか?`,
+      message: `${c.shortHash}  ${c.subject}\n\n現在のブランチに対して実行します。`,
+      buttons: [{ label: 'キャンセル', value: null, autofocus: true }, { label, value: true, kind: 'primary' }],
+    });
+    if (!ok) return;
+    try {
+      await invoke(cmd, { repoPath: state.currentRepo, hash: c.hash });
+      await refreshAll(true);
+      showToast(`${label}しました: ${c.shortHash}`, 'success');
+    } catch (err) {
+      const text = String(err && err.message ? err.message : err);
+      if (text.startsWith('CONFLICT:')) await conflictDialog(kind, label, text);
+      else { showError(err, `${label}できませんでした`); await refreshAll(true); }
+    }
+  }
+
+  async function resetTo(c, mode) {
+    const names = { soft: 'Soft', mixed: 'Mixed', hard: 'Hard' };
+    const desc = {
+      soft: 'HEAD だけを移動します。変更はステージ済みのまま残ります。',
+      mixed: 'HEAD とインデックスを移動します。変更は作業ツリーに残ります。',
+      hard: 'HEAD・インデックス・作業ツリーを移動します。コミットしていない変更はすべて失われます。この操作は元に戻せません。',
+    };
+    const ok = await askChoice({
+      title: `現在のブランチを ${c.shortHash} へ ${names[mode]} リセットしますか?`,
+      message: `${c.subject}\n\n${desc[mode]}`,
+      buttons: [
+        { label: 'キャンセル', value: null, autofocus: true },
+        { label: `${names[mode]} リセット`, value: true, kind: mode === 'hard' ? 'danger' : 'primary' },
+      ],
+    });
+    if (!ok) return;
+    await mutate(() => invoke('ctx_reset_to', { repoPath: state.currentRepo, hash: c.hash, mode }), `${c.shortHash} へリセットしました (${mode})`, 'リセットできませんでした');
+  }
+
+  async function checkoutDetached(c) {
+    const ok = await askChoice({
+      title: `${c.shortHash} をチェックアウトしますか?`,
+      message: `${c.subject}\n\nHEAD が分離 (detached HEAD) 状態になります。ブランチに戻るまで新しいコミットはどのブランチにも属しません。`,
+      buttons: [{ label: 'キャンセル', value: null, autofocus: true }, { label: 'チェックアウト', value: true, kind: 'primary' }],
+    });
+    if (!ok) return;
+    await mutate(() => invoke('ctx_checkout_detached', { repoPath: state.currentRepo, hash: c.hash }), `${c.shortHash} をチェックアウトしました`, 'チェックアウトできませんでした');
+  }
+
+  async function branchHere(c) {
+    const name = await promptText({ title: 'ここからブランチを作成', message: `${c.shortHash}  ${c.subject}\n作成後、そのブランチへ切り替えます。`, placeholder: 'ブランチ名' });
+    if (!name) return;
+    await mutate(() => invoke('ctx_create_branch_at', { repoPath: state.currentRepo, name, hash: c.hash }), `ブランチ ${name} を作成しました`, 'ブランチを作成できませんでした');
+  }
+
+  async function tagHere(c) {
+    const name = await promptText({ title: 'タグを作成', message: `${c.shortHash}  ${c.subject}`, placeholder: 'タグ名' });
+    if (!name) return;
+    const msg = await promptText({ title: 'タグのメッセージ (任意)', message: '入力すると注釈付きタグになります。空のまま OK で軽量タグを作成します。', placeholder: 'メッセージ', allowEmpty: true });
+    await mutate(
+      () => invoke('ctx_create_tag', { repoPath: state.currentRepo, name, hash: c.hash, message: msg || null }),
+      `タグ ${name} を作成しました`,
+      'タグを作成できませんでした'
+    );
+  }
+
+  function commitMenuItems(c) {
+    const isHead = (c.refs || []).some((r) => r.kind === 'head');
+    const items = [];
+    if (isHead && typeof SG.enterAmendMode === 'function') {
+      items.push({ label: '直前のコミットを修正 (amend)', action: () => SG.enterAmendMode() });
+      items.push({ separator: true });
+    }
+    items.push(
+      { label: 'このコミットをチェックアウト', action: () => checkoutDetached(c) },
+      { label: 'ここからブランチを作成...', action: () => branchHere(c) },
+      { label: 'タグを作成...', action: () => tagHere(c) },
+      { separator: true },
+      { label: 'Cherry-pick (現在のブランチへ)', action: () => pickOrRevert(c, 'ctx_cherry_pick', 'cherry-pick', 'Cherry-pick') },
+      { label: 'Revert', action: () => pickOrRevert(c, 'ctx_revert_commit', 'revert', 'Revert') },
+      { separator: true },
+      { label: '現在のブランチをここへリセット: Soft', action: () => resetTo(c, 'soft') },
+      { label: '現在のブランチをここへリセット: Mixed', action: () => resetTo(c, 'mixed') },
+      { label: '現在のブランチをここへリセット: Hard', danger: true, action: () => resetTo(c, 'hard') },
+      { separator: true },
+      { label: `ハッシュをコピー (${c.shortHash})`, action: async () => { await copyText(c.hash); showToast(`ハッシュをコピーしました: ${c.shortHash}`, 'success'); } },
+      { label: 'メッセージをコピー', action: async () => { await copyText(c.subject); showToast('コミットメッセージをコピーしました', 'success'); } }
+    );
+    if (typeof SG.toggleCommitFiles === 'function') {
+      items.push({ separator: true });
+      items.push({
+        label: state.expandedCommitHash === c.hash ? '変更ファイルを閉じる' : '変更ファイルを表示',
+        action: () => SG.toggleCommitFiles(c),
+      });
+    }
+    return items;
+  }
+
+  // -------------------------------------------------------------------------
+  // Delegated listeners (capture phase so they run before the legacy per-row menu)
+  // -------------------------------------------------------------------------
+  const changes = document.getElementById('changesList');
+  if (changes) {
+    changes.addEventListener('contextmenu', (e) => {
+      const row = e.target.closest('.file-row');
+      if (!row || !row._file || !hasRepo()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      Menu.show(e, fileMenuItems(row));
+    }, true);
+  }
+
+  const graph = document.getElementById('graphList');
+  if (graph) {
+    graph.addEventListener('contextmenu', (e) => {
+      const row = e.target.closest('.commit-row');
+      if (!row || !row._commit || !hasRepo()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      Menu.show(e, commitMenuItems(row._commit));
+    }, true);
+  }
 })();

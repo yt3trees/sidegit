@@ -960,6 +960,9 @@ function buildFileRow(f, group) {
   row.className = `file-row nav-row${staged ? ' staged' : ''}${state.selectedDiffKey === key ? ' active' : ''}`;
   row.tabIndex = 0;
   row.dataset.key = key;
+  row.dataset.path = f.path;
+  row.dataset.group = group;
+  row._file = f;
   row.setAttribute('role', 'button');
   row.setAttribute('aria-label', `${f.path} (${statusTitle(code)}${staged ? '、ステージ済み' : ''})`);
   row.title = `${f.path}\nクリック: Diff を表示 / Space: ${staged ? 'ステージ解除' : 'ステージ'}${staged ? '' : ' / Delete: 変更を破棄'}`;
@@ -1319,6 +1322,8 @@ function renderGraph() {
     row.className = `commit-row nav-row${isExpanded ? ' expanded' : ''}`;
     row.tabIndex = 0;
     row.dataset.key = `commit:${c.hash}`;
+    row.dataset.hash = c.hash;
+    row._commit = c;
     row.setAttribute('role', 'button');
     row.setAttribute('aria-expanded', String(isExpanded));
     row.title = `${c.shortHash}  ${c.subject}\n${c.author || ''} · ${relTime(c.timestamp) || c.date || ''}`;
@@ -2527,7 +2532,7 @@ async function init() {
 window.SideGit = Object.assign(window.SideGit || {}, {
   invoke, isTauri, listen, state, $, escapeHtml, loadSettings, saveSettings,
   showToast, showError, askChoice, copyText, runBusy, setBusy, basename, relTime,
-  refreshAll, renderAll, selectRepo,
+  refreshAll, renderAll, selectRepo, enterAmendMode, toggleCommitFiles,
 });
 
 init();

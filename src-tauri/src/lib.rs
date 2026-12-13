@@ -1430,6 +1430,16 @@ pub fn run() {
             get_autostart,
             set_autostart,
             watch_repo,
+            ext_ctxmenu::ctx_reveal_in_explorer,
+            ext_ctxmenu::ctx_open_default,
+            ext_ctxmenu::ctx_add_to_gitignore,
+            ext_ctxmenu::ctx_checkout_detached,
+            ext_ctxmenu::ctx_create_branch_at,
+            ext_ctxmenu::ctx_create_tag,
+            ext_ctxmenu::ctx_cherry_pick,
+            ext_ctxmenu::ctx_revert_commit,
+            ext_ctxmenu::ctx_abort_op,
+            ext_ctxmenu::ctx_reset_to,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SideGit");
