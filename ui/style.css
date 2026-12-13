@@ -25,6 +25,11 @@
   padding: 0;
 }
 
+/* hidden 属性を付けた要素は、display を指定したクラスより優先して必ず隠す */
+[hidden] {
+  display: none !important;
+}
+
 html, body {
   height: 100%;
   background: var(--bg);
