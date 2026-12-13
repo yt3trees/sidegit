@@ -303,8 +303,24 @@
   // ---------------------------------------------------------------------------
   // Conventional Commits helper
   // ---------------------------------------------------------------------------
-  const CC_TYPES = ['feat', 'fix', 'docs', 'style', 'refactor', 'perf', 'test', 'build', 'ci', 'chore', 'revert'];
-  const PREFIX_RE = /^([a-zA-Z]+)(?:\(([^)\n]*)\))?(!)?:[ \t]*/;
+  const CC_DEFAULT_TYPES = ['feat', 'fix', 'docs', 'style', 'refactor', 'perf', 'test', 'build', 'ci', 'chore', 'revert'];
+  const PREFIX_RE = /^([a-zA-Z][\w-]*)(?:\(([^)\n]*)\))?(!)?:[ \t]*/;
+  const TYPE_NAME_RE = /^[a-zA-Z][\w-]*$/;
+
+  // Types are kept in settings as [{ name, hidden }] so the user can add, hide, reorder and delete them.
+  function loadTypes() {
+    const raw = loadSettings().ccTypes;
+    if (!Array.isArray(raw)) return CC_DEFAULT_TYPES.map((name) => ({ name, hidden: false }));
+    return raw
+      .filter((t) => t && typeof t.name === 'string' && TYPE_NAME_RE.test(t.name))
+      .map((t) => ({ name: t.name.toLowerCase(), hidden: Boolean(t.hidden) }));
+  }
+  function saveTypes(list) {
+    saveSettings({ ccTypes: list });
+  }
+  function knownTypes() {
+    return new Set([...CC_DEFAULT_TYPES, ...loadTypes().map((t) => t.name)]);
+  }
 
   const msgEl = $('commitMessage');
   if (msgEl) initConventional(msgEl);
@@ -312,7 +328,7 @@
   function parsePrefix(text) {
     const first = text.split('\n')[0];
     const m = PREFIX_RE.exec(first);
-    if (!m || !CC_TYPES.includes(m[1].toLowerCase())) return null;
+    if (!m || !knownTypes().has(m[1].toLowerCase())) return null;
     return { type: m[1].toLowerCase(), scope: m[2] || '', bang: Boolean(m[3]), len: m[0].length };
   }
 
@@ -328,7 +344,7 @@
   function scopeSuggestions() {
     const counts = new Map();
     (state.commits || []).forEach((c) => {
-      const m = /^[a-zA-Z]+\(([^)\n]+)\)!?:/.exec(c.subject || '');
+      const m = /^[a-zA-Z][\w-]*\(([^)\n]+)\)!?:/.exec(c.subject || '');
       if (m) counts.set(m[1], (counts.get(m[1]) || 0) + 1);
     });
     return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map((e) => e[0]);
@@ -355,15 +371,78 @@
     ta.addEventListener('input', sync);
     document.addEventListener('sidegit:render', sync);
 
+    function buildEditor() {
+      let types = loadTypes();
+      const render = () => {
+        pop.innerHTML = `
+          <div class="cc-edit-head">種別の編集 <span class="cc-edit-note">チェックを外すと一覧に出さない</span></div>
+          <div class="cc-edit-list">${types.length ? types.map((t, i) => `
+            <div class="cc-edit-row" data-i="${i}">
+              <label class="stash-check" title="ピッカーに表示する"><input type="checkbox" class="cc-vis"${t.hidden ? '' : ' checked'}></label>
+              <span class="cc-edit-name${t.hidden ? ' off' : ''}">${escapeHtml(t.name)}</span>
+              <button type="button" class="cc-icon" data-act="up" title="上へ"${i === 0 ? ' disabled' : ''}>↑</button>
+              <button type="button" class="cc-icon" data-act="down" title="下へ"${i === types.length - 1 ? ' disabled' : ''}>↓</button>
+              <button type="button" class="cc-icon danger" data-act="del" title="削除">✕</button>
+            </div>`).join('') : '<div class="cc-edit-note">種別がありません</div>'}</div>
+          <div class="cc-scope-row">
+            <input type="text" class="cc-scope cc-new" placeholder="新しい種別 (例: wip)" spellcheck="false" autocomplete="off">
+            <button type="button" class="cc-chip cc-add">追加</button>
+          </div>
+          <div class="cc-scope-row cc-edit-foot">
+            <button type="button" class="cc-chip cc-reset">既定に戻す</button>
+            <span style="flex:1"></span>
+            <button type="button" class="cc-chip cc-done">完了</button>
+          </div>`;
+        const commit = () => { saveTypes(types); };
+        pop.querySelectorAll('.cc-edit-row').forEach((row) => {
+          const i = Number(row.dataset.i);
+          row.querySelector('.cc-vis').addEventListener('change', (e) => {
+            types[i].hidden = !e.target.checked; commit(); render();
+          });
+          row.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', () => {
+            const act = b.dataset.act;
+            if (act === 'del') types.splice(i, 1);
+            else {
+              const j = act === 'up' ? i - 1 : i + 1;
+              if (j < 0 || j >= types.length) return;
+              [types[i], types[j]] = [types[j], types[i]];
+            }
+            commit(); render();
+          }));
+        });
+        const newIn = pop.querySelector('.cc-new');
+        const add = () => {
+          const name = newIn.value.trim().toLowerCase();
+          if (!name) return;
+          if (!TYPE_NAME_RE.test(name)) { showToast('種別は英字で始まる英数字・- ・_ で入力してください', 'error'); return; }
+          const hit = types.find((t) => t.name === name);
+          if (hit) hit.hidden = false; else types.push({ name, hidden: false });
+          commit(); render();
+          pop.querySelector('.cc-new').focus();
+        };
+        pop.querySelector('.cc-add').addEventListener('click', add);
+        newIn.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); add(); }
+        });
+        pop.querySelector('.cc-reset').addEventListener('click', () => {
+          types = CC_DEFAULT_TYPES.map((name) => ({ name, hidden: false }));
+          commit(); render();
+        });
+        pop.querySelector('.cc-done').addEventListener('click', () => buildPop());
+      };
+      render();
+    }
+
     function buildPop() {
       const p = parsePrefix(ta.value);
       const scopes = scopeSuggestions();
+      const visible = loadTypes().filter((t) => !t.hidden).map((t) => t.name);
       pop.innerHTML = `
-        <div class="cc-types">${CC_TYPES.map((t) => `<button type="button" class="cc-chip${p && p.type === t ? ' active' : ''}" data-type="${t}">${t}</button>`).join('')}</div>
+        <div class="cc-types">${visible.map((t) => `<button type="button" class="cc-chip${p && p.type === t ? ' active' : ''}" data-type="${escapeHtml(t)}">${escapeHtml(t)}</button>`).join('')}<button type="button" class="cc-chip cc-edit" title="種別の追加・非表示・削除・並べ替え">編集…</button></div>
         <div class="cc-scope-row">
-          <input type="text" class="cc-scope" placeholder="スコープ (任意)" list="ccScopeList" spellcheck="false" autocomplete="off" value="${escapeHtml(p ? p.scope : '')}">
-          <label class="stash-check"><input type="checkbox" class="cc-bang"${p && p.bang ? ' checked' : ''}> !</label>
-          <button type="button" class="cc-chip cc-clear" title="プレフィックスを外す">解除</button>
+          <input type="text" class="cc-scope" placeholder="スコープ (任意・変更箇所 例: ui)" title="変更した範囲。feat(ui): のように括弧で入る" list="ccScopeList" spellcheck="false" autocomplete="off" value="${escapeHtml(p ? p.scope : '')}">
+          <label class="stash-check" title="後方互換を壊す変更。feat!: のように ! が付く"><input type="checkbox" class="cc-bang"${p && p.bang ? ' checked' : ''}> 破壊的変更 (!)</label>
+          <button type="button" class="cc-chip cc-clear" title="メッセージ先頭の feat: などを取り除く">外す</button>
         </div>
         <datalist id="ccScopeList">${scopes.map((s) => `<option value="${escapeHtml(s)}"></option>`).join('')}</datalist>
         <div class="cc-scopes">${scopes.map((s) => `<button type="button" class="cc-chip cc-scope-chip" data-scope="${escapeHtml(s)}">${escapeHtml(s)}</button>`).join('')}</div>`;
@@ -394,6 +473,7 @@
         sync();
         closePop(true);
       });
+      pop.querySelector('.cc-edit').addEventListener('click', () => buildEditor());
     }
 
     function closePop(focusMsg) {
