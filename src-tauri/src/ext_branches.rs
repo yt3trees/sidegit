@@ -1,5 +1,5 @@
 // Feature module: branches (see feat/expansion plan)
-use crate::git::run_git;
+use crate::git::{run_git, run_git_network};
 use serde::Serialize;
 use std::collections::HashSet;
 
@@ -131,7 +131,7 @@ pub async fn ext_push_branch(repo_path: String) -> Result<String, String> {
         .await
         .is_ok();
     if has_upstream {
-        return run_git(&repo_path, &["push"]).await;
+        return run_git_network(&repo_path, &["push"]).await;
     }
     let remotes = run_git(&repo_path, &["remote"]).await.unwrap_or_default();
     let names: Vec<&str> = remotes.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
@@ -142,7 +142,7 @@ pub async fn ext_push_branch(repo_path: String) -> Result<String, String> {
             .first()
             .ok_or_else(|| "リモートが設定されていません".to_string())?
     };
-    run_git(&repo_path, &["push", "-u", remote, &branch]).await
+    run_git_network(&repo_path, &["push", "-u", remote, &branch]).await
 }
 
 /// ブランチ削除。-d で未マージ拒否された場合は "UNMERGED:" で始まるエラーを返す。

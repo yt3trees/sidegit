@@ -119,9 +119,19 @@ pub(crate) async fn run_git(repo_path: &str, args: &[&str]) -> Result<String, St
     run_git_inner(repo_path, args, false, true).await
 }
 
-/// 認証プロンプトで止まらないようにして実行する (バックグラウンド fetch 用)
-pub(crate) async fn run_git_noprompt(repo_path: &str, args: &[&str]) -> Result<String, String> {
-    run_git_inner(repo_path, args, true, true).await
+/// ネットワークを使う操作 (push / pull / fetch) 用。認証プロンプトで止まらないようにし、
+/// 一定時間で応答がなければ git を強制終了してエラーにする (見えないプロンプト待ちで永久に終わらないのを防ぐ)
+const NETWORK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+pub(crate) async fn run_git_network(repo_path: &str, args: &[&str]) -> Result<String, String> {
+    match tokio::time::timeout(NETWORK_TIMEOUT, run_git_inner(repo_path, args, true, true)).await {
+        Ok(r) => r,
+        Err(_) => Err(format!(
+            "git {} が {} 秒以内に終わらなかったため中止しました。認証が必要か、ネットワーク・セキュリティソフトで遅くなっている可能性があります",
+            args.first().copied().unwrap_or(""),
+            NETWORK_TIMEOUT.as_secs()
+        )),
+    }
 }
 
 /// pathspec のワイルドカード (*.rs など) を有効にして実行する。ユーザーが入力したパターン用 (履歴検索)
@@ -137,6 +147,7 @@ async fn run_git_inner(repo_path: &str, args: &[&str], no_prompt: bool, literal_
     if literal_paths {
         cmd.arg("--literal-pathspecs");
     }
+    cmd.kill_on_drop(true);
     cmd.arg("-c")
         .arg("core.quotepath=false")
         .arg("-c")
@@ -351,7 +362,7 @@ pub async fn commit_changes(repo_path: &str, message: &str, amend: bool) -> Resu
 }
 
 pub async fn fetch_repo(repo_path: &str) -> Result<String, String> {
-    run_git_noprompt(repo_path, &["fetch", "--prune"]).await
+    run_git_network(repo_path, &["fetch", "--prune"]).await
 }
 
 pub async fn stash_push(repo_path: &str) -> Result<String, String> {
@@ -386,11 +397,11 @@ pub async fn get_commit_detail(repo_path: &str, hash: &str) -> Result<CommitDeta
 }
 
 pub async fn push_repo(repo_path: &str) -> Result<String, String> {
-    run_git(repo_path, &["push"]).await
+    run_git_network(repo_path, &["push"]).await
 }
 
 pub async fn pull_repo(repo_path: &str) -> Result<String, String> {
-    run_git(repo_path, &["pull"]).await
+    run_git_network(repo_path, &["pull"]).await
 }
 
 pub async fn list_branches(repo_path: &str) -> Result<Vec<BranchItem>, String> {
