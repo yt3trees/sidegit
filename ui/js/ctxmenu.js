@@ -106,6 +106,7 @@
     }
     items.push({ separator: true });
     items.push({ label: 'Diff を開く', action: () => row._actions.open() });
+    if (typeof SG.openStashForm === 'function') items.push({ label: 'すべての変更をスタッシュに退避...', action: () => SG.openStashForm() });
     if (typeof SG.openFileHistory === 'function') items.push({ label: 'ファイル履歴', action: () => SG.openFileHistory(path) });
     if (typeof SG.openBlame === 'function') items.push({ label: 'Blame', action: () => SG.openBlame(path) });
     items.push({ separator: true });

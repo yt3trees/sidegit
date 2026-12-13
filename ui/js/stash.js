@@ -62,6 +62,17 @@
     }
   }
 
+  // パレットや右クリックメニューから退避フォームを開く
+  function openStashForm() {
+    formOpen = true;
+    if (isCollapsed()) setCollapsed(false);
+    render();
+    const root = ensureSection();
+    const input = root && root.querySelector('.stash-msg');
+    if (input) input.focus();
+  }
+  window.SideGit.openStashForm = openStashForm;
+
   function forceReload() {
     lastKey = '';
     return loadStashes();
@@ -74,7 +85,8 @@
     const keepFormText = root.querySelector('.stash-msg') ? root.querySelector('.stash-msg').value : '';
     const keepUntracked = root.querySelector('.stash-untracked') ? root.querySelector('.stash-untracked').checked : true;
     root.innerHTML = '';
-    root.hidden = !hasRepo();
+    // スタッシュが 0 件のときはセクションごと隠す (フォームを開いているときは表示)
+    root.hidden = !hasRepo() || (stashes.length === 0 && !formOpen);
 
     const header = document.createElement('div');
     header.className = 'group-header stash-header';

@@ -2123,6 +2123,7 @@ function paletteCommands() {
     { label: 'Push', hint: 'コマンド', run: handlePush },
     { label: 'すべての変更をステージ', hint: 'コマンド', run: stageAll },
     { label: 'すべてのステージを解除', hint: 'コマンド', run: unstageAll },
+    { label: '変更をスタッシュに退避...', hint: 'コマンド', run: () => window.SideGit.openStashForm && window.SideGit.openStashForm() },
     { label: 'Diff パネルを開閉', hint: 'コマンド', run: () => $('btnToggleDiff').click() },
     { label: '画面端に隠す', hint: 'コマンド', run: () => setDocked(true) },
     { label: 'リポジトリを追加', hint: 'コマンド', run: handleOpenRepo },

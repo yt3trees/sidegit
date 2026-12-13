@@ -654,6 +654,48 @@ pub async fn get_working_diff(
 ) -> Result<DiffResult, String> {
     if is_untracked {
         let full_path = Path::new(repo_path).join(file_path);
+        if full_path.is_dir() {
+            // 未追跡のフォルダ (入れ子のリポジトリ等) は中身を読まずにフォルダ内の一覧を示す
+            let mut names = Vec::new();
+            if let Ok(mut rd) = tokio::fs::read_dir(&full_path).await {
+                while let Ok(Some(entry)) = rd.next_entry().await {
+                    let mut name = entry.file_name().to_string_lossy().into_owned();
+                    if entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
+                        name.push('/');
+                    }
+                    names.push(name);
+                    if names.len() >= 200 {
+                        break;
+                    }
+                }
+            }
+            names.sort();
+            let lines = names
+                .into_iter()
+                .map(|text| DiffLine {
+                    kind: "ctx".to_string(),
+                    old_line: None,
+                    new_line: None,
+                    text,
+                })
+                .collect();
+            let is_repo = full_path.join(".git").exists();
+            let header = if is_repo {
+                "(未追跡のフォルダ: 別の Git リポジトリ / worktree)"
+            } else {
+                "(未追跡のフォルダ)"
+            };
+            return Ok(DiffResult {
+                title: file_path.to_string(),
+                additions: 0,
+                deletions: 0,
+                is_binary: false,
+                hunks: vec![DiffHunk {
+                    header: header.to_string(),
+                    lines,
+                }],
+            });
+        }
         let bytes = tokio::fs::read(&full_path)
             .await
             .map_err(|e| format!("ファイルの読み込みに失敗しました: {e}"))?;
