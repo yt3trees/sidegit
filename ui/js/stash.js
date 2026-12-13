@@ -355,18 +355,18 @@
     if (!wrap) return;
     const bar = document.createElement('div');
     bar.className = 'cc-bar';
-    bar.innerHTML = `<button type="button" class="cc-toggle" title="Conventional Commits のプレフィックスを挿入">種別 ▾</button><span class="cc-current"></span>`;
-    wrap.insertAdjacentElement('afterend', bar);
+    bar.innerHTML = `<button type="button" class="cc-toggle" title="Conventional Commits のプレフィックス (feat: など) を挿入">種別 ▾</button>`;
+    // メッセージ欄の右上に重ねて置き、専用の行で縦幅を取らない
+    wrap.appendChild(bar);
     const pop = document.createElement('div');
     pop.className = 'cc-pop';
     pop.hidden = true;
-    bar.appendChild(pop);
+    wrap.appendChild(pop);
     const toggle = bar.querySelector('.cc-toggle');
-    const cur = bar.querySelector('.cc-current');
 
+    // 種別が入っているときはボタンを強調する (値そのものはメッセージ先頭に見えている)
     const sync = () => {
-      const p = parsePrefix(ta.value);
-      cur.textContent = p ? `${p.type}${p.scope ? `(${p.scope})` : ''}${p.bang ? '!' : ''}` : '';
+      toggle.classList.toggle('on', Boolean(parsePrefix(ta.value)));
     };
     ta.addEventListener('input', sync);
     document.addEventListener('sidegit:render', sync);
@@ -482,7 +482,7 @@
       if (focusMsg) ta.focus();
     }
     function onOutside(e) {
-      if (!bar.contains(e.target)) closePop(false);
+      if (!bar.contains(e.target) && !pop.contains(e.target)) closePop(false);
     }
     toggle.addEventListener('click', () => {
       if (!pop.hidden) { closePop(false); return; }

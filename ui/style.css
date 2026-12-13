@@ -993,7 +993,7 @@ body.is-mini .sidebar {
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 6px 44px 6px 9px;
+  padding: 6px 58px 6px 9px;
   font-family: var(--font-ui);
   font-size: 12.5px;
   line-height: 1.45;
@@ -1464,6 +1464,24 @@ body.is-mini .sidebar {
   padding: 2px 0 4px 10px;
   border-left: 2px solid rgba(163, 113, 247, 0.45);
   margin-bottom: 4px;
+}
+
+/* グラフ表示中はグラフの線をそのまま詳細欄に通す */
+.commit-files.with-rails {
+  position: relative;
+  margin-left: 0;
+  margin-bottom: 0;
+  padding-bottom: 6px;
+  border-left: none;
+}
+
+.graph-rail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.8px;
+  opacity: 0.55;
+  pointer-events: none;
 }
 
 .commit-detail {

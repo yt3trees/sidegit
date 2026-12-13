@@ -1307,10 +1307,30 @@ function hasIncomingLine(commit, prev) {
   return prev.lane !== l && (prev.activeLanes || []).includes(l);
 }
 
+function graphWidth(commit) {
+  const maxLane = Math.max(commit.lane, ...(commit.activeLanes || [0]), ...(commit.parentLanes || [0]), 0);
+  return Math.max(22, (maxLane + 1) * 14 + 8);
+}
+
+// 展開したコミットの詳細欄に、次の行へ続くレーンの線を通す
+function applyGraphRails(box, commit) {
+  const lanes = new Set(commit.parentLanes || []);
+  (commit.activeLanes || []).forEach((l) => { if (l !== commit.lane) lanes.add(l); });
+  const rowPadLeft = 2; // .commit-row の padding-left
+  box.classList.add('with-rails');
+  box.style.paddingLeft = `${rowPadLeft + graphWidth(commit) + 6}px`;
+  [...lanes].forEach((l) => {
+    const rail = document.createElement('span');
+    rail.className = 'graph-rail';
+    rail.style.left = `${rowPadLeft + l * 14 + 10 - 0.9}px`;
+    rail.style.background = LANE_COLORS[l % LANE_COLORS.length];
+    box.appendChild(rail);
+  });
+}
+
 function buildGraphSvg(commit, prev) {
   const laneW = 14;
-  const maxLane = Math.max(commit.lane, ...(commit.activeLanes || [0]), ...(commit.parentLanes || [0]), 0);
-  const width = Math.max(22, (maxLane + 1) * laneW + 8);
+  const width = graphWidth(commit);
   const h = 28;
   const cy = h / 2;
   const cx = commit.lane * laneW + 10;
@@ -1435,6 +1455,7 @@ function renderGraph() {
     if (isExpanded) {
       const filesBox = document.createElement('div');
       filesBox.className = 'commit-files';
+      if (!filtering) applyGraphRails(filesBox, c);
       filesBox.appendChild(buildCommitDetail(c));
 
       const cached = state.commitFilesCache.get(c.hash);
