@@ -1299,7 +1299,15 @@ async function discardFile(f) {
 }
 
 // --- Graph / log ------------------------------------------------------------
-function buildGraphSvg(commit) {
+// 1 つ上の行から、このコミットのレーンへ線が降りてきているか
+function hasIncomingLine(commit, prev) {
+  if (!prev) return false;
+  const l = commit.lane;
+  if ((prev.parentLanes || []).includes(l)) return true;
+  return prev.lane !== l && (prev.activeLanes || []).includes(l);
+}
+
+function buildGraphSvg(commit, prev) {
   const laneW = 14;
   const maxLane = Math.max(commit.lane, ...(commit.activeLanes || [0]), ...(commit.parentLanes || [0]), 0);
   const width = Math.max(22, (maxLane + 1) * laneW + 8);
@@ -1309,7 +1317,12 @@ function buildGraphSvg(commit) {
   const color = LANE_COLORS[commit.lane % LANE_COLORS.length];
 
   let paths = '';
+  // 自分のレーンは上半分だけ (子がいるときのみ)。下半分は parentLanes 側で描く
+  if (hasIncomingLine(commit, prev)) {
+    paths += `<line x1="${cx}" y1="0" x2="${cx}" y2="${cy}" stroke="${color}" stroke-width="1.8" opacity="0.55"/>`;
+  }
   (commit.activeLanes || []).forEach((l) => {
+    if (l === commit.lane) return;
     const lx = l * laneW + 10;
     const lc = LANE_COLORS[l % LANE_COLORS.length];
     paths += `<line x1="${lx}" y1="0" x2="${lx}" y2="${h}" stroke="${lc}" stroke-width="1.8" opacity="0.55"/>`;
@@ -1384,7 +1397,7 @@ function renderGraph() {
     return;
   }
 
-  commits.forEach((c) => {
+  commits.forEach((c, idx) => {
     const block = document.createElement('div');
     block.className = 'commit-block';
     block.setAttribute('role', 'listitem');
@@ -1405,7 +1418,7 @@ function renderGraph() {
       .join('');
 
     row.innerHTML = `
-      ${filtering ? '' : buildGraphSvg(c)}
+      ${filtering ? '' : buildGraphSvg(c, commits[idx - 1])}
       <span class="commit-subject">${filtering && window.SideGit && window.SideGit.searchHook ? window.SideGit.searchHook.highlight(c.subject) : escapeHtml(c.subject)}</span>
       ${refsHtml}
       <span class="commit-date">${escapeHtml(relTime(c.timestamp) || '')}</span>
