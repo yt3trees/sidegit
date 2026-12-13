@@ -75,7 +75,12 @@ pub async fn search_commits(
             }
             args.push(r.clone());
         }
-        None => args.push("--all".into()),
+        None => {
+            // --all は refs/copilot/ 等の非ブランチ ref まで拾うため使わない
+            for a in ["--branches", "--remotes", "--tags", "HEAD"] {
+                args.push(a.into());
+            }
+        }
     }
     if let Some(t) = &text {
         args.push(format!("--grep={}", t));

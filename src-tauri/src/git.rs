@@ -511,7 +511,8 @@ pub async fn get_commit_log(repo_path: &str, limit: usize) -> Result<Vec<CommitI
     let format = "%H%x1f%h%x1f%P%x1f%D%x1f%s%x1f%an%x1f%ar%x1f%at";
     let out = run_git(
         repo_path,
-        &["log", "-n", &limit_str, "--all", "--topo-order", &format!("--format={format}")],
+        // --all は refs/copilot/ 等の非ブランチ ref まで拾うため、表示対象を明示する
+        &["log", "-n", &limit_str, "--branches", "--remotes", "--tags", "HEAD", "--topo-order", &format!("--format={format}")],
     )
     .await
     .unwrap_or_default();
