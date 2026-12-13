@@ -152,6 +152,7 @@
     diffSide: 'auto',
     pinned: true,
     autoFetch: true,
+    lastRepo: '',
     changesHeight: null,
     collapsed: { staged: false, unstaged: false },
   };

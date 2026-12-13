@@ -9,24 +9,52 @@
 <body class="is-mini">
   <!-- Edge-Docked Handle -->
   <button id="dockHandle" class="dock-handle" type="button" title="クリックで SideGit を開く">
-    <svg class="codicon dock-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <span class="dock-icon-wrap">
+      <svg class="dock-git-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="7" cy="6" r="2.2"/>
+        <circle cx="7" cy="18" r="2.2"/>
+        <circle cx="17" cy="8" r="2.2"/>
+        <path d="M7 8.2v7.6M17 10.2c0 3.6-10 2.4-10 5.6"/>
+      </svg>
+      <span id="dockBadge" class="dock-count" title="未コミットの変更"></span>
+    </span>
+    <span class="dock-sync">
+      <span id="dockAhead" class="dock-pill ahead" title="Push 待ちのコミット"></span>
+      <span id="dockBehind" class="dock-pill behind" title="Pull できるコミット"></span>
+    </span>
+    <svg class="dock-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M9.8 4L5.8 8l4 4"/>
     </svg>
-    <span id="dockBadge" class="dock-badge" title="未コミットの変更"></span>
-    <span id="dockAhead" class="dock-badge ahead" title="Push 待ちのコミット"></span>
-    <span id="dockBehind" class="dock-badge behind" title="Pull できるコミット"></span>
   </button>
 
   <div class="app">
     <!-- Titlebar (drag-region only on spacer so buttons always click cleanly) -->
     <header class="titlebar">
       <div class="titlebar-left">
-        <select id="repoSelect" class="repo-select" title="リポジトリを切り替え"></select>
-        <button id="btnOpenRepo" class="icon-btn" type="button" title="リポジトリフォルダを追加">
-          <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
-            <path d="M8 3.2v9.6M3.2 8h9.6"/>
-          </svg>
-        </button>
+        <div class="repo-picker-wrap">
+          <button id="btnRepoPicker" class="repo-trigger" type="button" title="リポジトリを切り替え / 管理" aria-haspopup="true">
+            <svg class="codicon repo-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2.2 4.2a1.2 1.2 0 0 1 1.2-1.2h3.1l1.3 1.4h4.8a1.2 1.2 0 0 1 1.2 1.2v6.2a1.2 1.2 0 0 1-1.2 1.2H3.4a1.2 1.2 0 0 1-1.2-1.2V4.2z"/>
+            </svg>
+            <span id="repoName" class="repo-name">リポジトリを選択</span>
+            <svg class="codicon branch-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4.5 6.2L8 9.8l3.5-3.6"/>
+            </svg>
+          </button>
+
+          <!-- Repository Manager Popover -->
+          <div id="repoPopover" class="popover repo-popover" role="dialog" aria-label="リポジトリ管理">
+            <div class="repo-pop-head">
+              <input id="repoFilter" class="branch-create-input" type="text" placeholder="リポジトリを検索..." autocomplete="off" spellcheck="false">
+              <button id="btnAddRepoPop" class="btn-subtle repo-add-btn" type="button" title="Git リポジトリフォルダを追加">
+                <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+                <span>追加</span>
+              </button>
+            </div>
+            <div id="repoList" class="repo-list" role="listbox"></div>
+            <div class="repo-pop-foot">フォルダをドラッグ&amp;ドロップでも追加できます</div>
+          </div>
+        </div>
       </div>
 
       <div class="titlebar-spacer" data-tauri-drag-region></div>
@@ -65,9 +93,6 @@
             </button>
             <button class="menu-item" type="button" role="menuitem" id="menuShortcuts">
               <span class="menu-check"></span><span>キーボードショートカット</span>
-            </button>
-            <button class="menu-item" type="button" role="menuitem" id="menuRemoveRepo">
-              <span class="menu-check"></span><span>このリポジトリを一覧から外す</span>
             </button>
             <div class="menu-sep"></div>
             <button class="menu-item danger" type="button" role="menuitem" id="menuQuit">
@@ -145,13 +170,13 @@
       <aside class="sidebar" id="sidebar">
         <!-- Commit Box -->
         <section class="panel commit-panel" id="commitPanel">
-          <textarea id="commitMessage" class="commit-input" rows="2" placeholder="コミットメッセージ (Ctrl+Enter でコミット)" spellcheck="false"></textarea>
-          <div class="commit-meta">
-            <label class="amend-toggle" title="直前のコミットにステージ中の変更とメッセージをまとめ直します (git commit --amend)">
-              <input id="chkAmend" type="checkbox">
-              <span>直前のコミットを修正</span>
-            </label>
-            <span id="commitCounter" class="commit-counter" title="1行目の文字数 (50字以内を推奨)">0/50</span>
+          <div id="amendBanner" class="amend-banner" hidden>
+            <span>直前のコミットを修正中 (amend)</span>
+            <button id="btnCancelAmend" class="amend-cancel" type="button" title="通常コミットに戻す">キャンセル</button>
+          </div>
+          <div class="commit-input-wrap">
+            <textarea id="commitMessage" class="commit-input" rows="2" placeholder="コミットメッセージ (Ctrl+Enter でコミット)" spellcheck="false"></textarea>
+            <span id="commitCounter" class="commit-counter" title="1行目の文字数 (50字以内を推奨)"></span>
           </div>
           <button id="btnCommit" class="btn-commit" type="button" disabled>
             <span class="spinner"></span>
@@ -173,7 +198,7 @@
         <!-- Commit Graph & Log -->
         <section class="panel graph-panel">
           <div class="panel-header">
-            <span class="panel-title">履歴</span>
+            <span class="panel-title">グラフ</span>
             <div class="log-search-wrap">
               <input id="logSearch" class="log-search" type="text" placeholder="件名・ハッシュ・作成者で絞り込み" autocomplete="off" spellcheck="false">
               <button id="btnLogSearch" class="icon-btn small" type="button" title="履歴を検索">
@@ -215,6 +240,9 @@
         <div id="modalButtons" class="modal-buttons"></div>
       </div>
     </div>
+
+    <!-- Graph Commit Context Menu -->
+    <div id="commitMenu" class="popover context-menu" role="menu"></div>
 
     <!-- Command palette -->
     <div id="palette" class="palette-backdrop">
@@ -277,8 +305,10 @@ const state = {
   isExpanded: false,
   isDocked: false,
   isPinned: true,
+  repoMenuOpen: false,
   branchMenuOpen: false,
   branches: [],
+  amendMode: false,
   lastFetch: new Map(), // repo -> timestamp(ms)
   busy: new Set(),
 };
@@ -563,35 +593,135 @@ function saveRepos() {
 }
 
 function renderRepoSelect() {
-  const sel = $('repoSelect');
-  sel.innerHTML = '';
-  const empty = isTauri && state.repos.length === 0;
-  sel.classList.toggle('hidden', empty);
+  const nameEl = $('repoName');
+  const btn = $('btnRepoPicker');
   if (!isTauri && state.repos.length === 0) {
-    const opt = document.createElement('option');
-    opt.value = '';
-    opt.textContent = 'ERPDesign (Preview)';
-    sel.appendChild(opt);
+    nameEl.textContent = 'ERPDesign (Preview)';
+    btn.title = 'ERPDesign (Preview)\nクリックでリポジトリを切り替え / 管理';
+  } else if (state.currentRepo) {
+    nameEl.textContent = basename(state.currentRepo);
+    btn.title = `${state.currentRepo}\nクリックでリポジトリを切り替え / 管理`;
+  } else {
+    nameEl.textContent = 'リポジトリを追加';
+    btn.title = 'クリックで Git リポジトリを追加';
+  }
+  if (state.repoMenuOpen) renderRepoList();
+}
+
+function closeRepoPopover() {
+  state.repoMenuOpen = false;
+  $('repoPopover').classList.remove('open');
+  $('btnRepoPicker').classList.remove('open');
+}
+
+function openRepoPopover() {
+  if (state.repoMenuOpen) {
+    closeRepoPopover();
     return;
   }
-  state.repos.forEach((p) => {
-    const opt = document.createElement('option');
-    opt.value = p;
-    opt.textContent = basename(p);
-    opt.title = p;
-    if (p === state.currentRepo) opt.selected = true;
-    sel.appendChild(opt);
+  closeAllPopovers();
+  state.repoMenuOpen = true;
+  $('repoPopover').classList.add('open');
+  $('btnRepoPicker').classList.add('open');
+  const input = $('repoFilter');
+  input.value = '';
+  renderRepoList();
+  input.focus();
+}
+
+function renderRepoList() {
+  const listEl = $('repoList');
+  const q = $('repoFilter').value.trim().toLowerCase();
+  listEl.innerHTML = '';
+
+  const repos = !isTauri && state.repos.length === 0
+    ? ['C:\\work\\ERPDesign', 'C:\\work\\dev\\tool\\git']
+    : state.repos;
+
+  const matches = repos.filter((p) => !q || basename(p).toLowerCase().includes(q) || p.toLowerCase().includes(q));
+
+  if (repos.length === 0) {
+    listEl.innerHTML = '<div class="empty-note">登録されたリポジトリはありません。<br>右上の「＋ 追加」からフォルダを選択してください。</div>';
+    return;
+  }
+  if (matches.length === 0) {
+    listEl.innerHTML = '<div class="empty-note">一致するリポジトリはありません</div>';
+    return;
+  }
+
+  matches.forEach((p) => {
+    const isCurrent = p === state.currentRepo || (!isTauri && state.repos.length === 0 && p === repos[0]);
+    const row = document.createElement('div');
+    row.className = `repo-item${isCurrent ? ' current' : ''}`;
+    row.tabIndex = 0;
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', String(isCurrent));
+    row.title = p;
+    row.innerHTML = `
+      <span class="check">${isCurrent ? '✓' : ''}</span>
+      <div class="repo-item-info">
+        <div class="repo-item-name">${escapeHtml(basename(p))}</div>
+        <div class="repo-item-path">${escapeHtml(p)}</div>
+      </div>
+      <div class="repo-item-actions">
+        <button type="button" class="row-action open-folder-btn" tabindex="-1" title="エクスプローラーで開く" aria-label="エクスプローラーで開く">
+          <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5H3.5v9h9V10"/><path d="M8.5 3.5h4v4M12.5 3.5L7.5 8.5"/></svg>
+        </button>
+        <button type="button" class="row-action discard-btn remove-repo-btn" tabindex="-1" title="一覧から外す (フォルダは削除されません)" aria-label="一覧から外す">
+          <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
+        </button>
+      </div>
+    `;
+    const activate = () => {
+      closeRepoPopover();
+      if (isTauri || state.repos.length > 0) selectRepo(p);
+    };
+    row.addEventListener('click', activate);
+    row.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        activate();
+      }
+    });
+    row.querySelector('.open-folder-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (isTauri) invoke('open_in_explorer', { path: p }).catch((err) => showError(err));
+      else showToast(`エクスプローラーで開きます: ${p}`);
+    });
+    row.querySelector('.remove-repo-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      removeRepoByPath(p);
+    });
+    listEl.appendChild(row);
   });
-  sel.title = state.currentRepo ? `${state.currentRepo}\n(クリックで切り替え)` : 'リポジトリを切り替え';
+}
+
+async function removeRepoByPath(path) {
+  if (!isTauri && state.repos.length === 0) {
+    showToast('プレビューデータのため削除できません');
+    return;
+  }
+  const name = basename(path);
+  const wasCurrent = path === state.currentRepo;
+  state.repos = state.repos.filter((p) => p !== path);
+  saveRepos();
+  if (wasCurrent) {
+    await selectRepo(state.repos[0] || '');
+  } else {
+    renderRepoSelect();
+  }
+  showToast(`「${name}」を一覧から外しました (フォルダは削除されていません)`);
 }
 
 async function selectRepo(path) {
   state.currentRepo = path;
+  if (isTauri) saveSettings({ lastRepo: path || '' });
   state.expandedCommitHash = null;
   state.commitFilesCache.clear();
   state.commitDetailCache.clear();
   state.selectedDiffKey = null;
   state.currentDiff = null;
+  state.amendMode = false;
   state.logLimit = LOG_PAGE;
   renderRepoSelect();
 
@@ -702,6 +832,7 @@ function renderHeader() {
   const s = state.status;
   const branch = s ? s.branch : '未選択';
   $('branchName').textContent = branch;
+  $('commitMessage').placeholder = s ? `メッセージ (Ctrl+Enter で "${branch}" にコミット)` : 'コミットメッセージ (Ctrl+Enter でコミット)';
   $('btnBranchPicker').title = s ? `ブランチ: ${branch}${s.upstream ? ` (追跡: ${s.upstream})` : ''}\nクリックで切り替え / 新規作成` : 'リポジトリを選択してください';
 
   const ahead = s ? s.ahead : 0;
@@ -763,6 +894,22 @@ function statusTitle(code) {
   return STATUS_LABELS[code] || code;
 }
 
+function fileBadge(name) {
+  const ext = (name.includes('.') ? name.split('.').pop() : '').toLowerCase();
+  const map = {
+    js: ['JS', 'ext-js'], mjs: ['JS', 'ext-js'], cjs: ['JS', 'ext-js'],
+    ts: ['TS', 'ext-ts'], tsx: ['TX', 'ext-ts'], jsx: ['JX', 'ext-js'],
+    html: ['H5', 'ext-html'], htm: ['H5', 'ext-html'],
+    css: ['#', 'ext-css'], scss: ['#', 'ext-css'],
+    json: ['{}', 'ext-json'], toml: ['TM', 'ext-json'], yml: ['YM', 'ext-json'], yaml: ['YM', 'ext-json'],
+    rs: ['RS', 'ext-rs'], py: ['PY', 'ext-py'], md: ['MD', 'ext-md'],
+    cmd: ['>_', 'ext-sh'], ps1: ['>_', 'ext-sh'], sh: ['>_', 'ext-sh'], bat: ['>_', 'ext-sh'],
+  };
+  const hit = map[ext];
+  if (hit) return `<span class="file-ext ${hit[1]}" aria-hidden="true">${hit[0]}</span>`;
+  return '<span class="file-ext ext-other" aria-hidden="true">·</span>';
+}
+
 function buildFileRow(f, group) {
   const key = `work:${group}:${f.path}`;
   const code = group === 's' ? f.indexStatus : f.workStatus;
@@ -773,16 +920,21 @@ function buildFileRow(f, group) {
   row.dataset.key = key;
   row.setAttribute('role', 'button');
   row.setAttribute('aria-label', `${f.path} (${statusTitle(code)}${staged ? '、ステージ済み' : ''})`);
-  row.title = `${f.path}\nEnter: Diff を表示 / Space: ${staged ? 'Unstage' : 'Stage'}${staged ? '' : ' / Delete: 変更を破棄'}`;
+  row.title = `${f.path}\nクリック: Diff を表示 / Space: ${staged ? 'ステージ解除' : 'ステージ'}${staged ? '' : ' / Delete: 変更を破棄'}`;
   row.innerHTML = `
-    <button type="button" class="stage-hit" tabindex="-1" title="${staged ? 'Unstage (ステージを解除)' : 'Stage (git add)'}" aria-label="${staged ? 'Unstage' : 'Stage'}">
-      <span class="stage-box">✓</span>
-    </button>
+    ${fileBadge(f.name)}
     <span class="file-name">${escapeHtml(f.name)}</span>
     <span class="file-dir">${escapeHtml(f.dir)}</span>
-    ${staged ? '' : `<button type="button" class="row-action" tabindex="-1" title="変更を破棄" aria-label="変更を破棄">
-      <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6.5h6a3 3 0 0 1 0 6H7"/><path d="M6 4L3.5 6.5 6 9"/></svg>
-    </button>`}
+    <span class="row-actions">
+      ${staged ? '' : `<button type="button" class="row-action discard-btn" tabindex="-1" title="変更を破棄" aria-label="変更を破棄">
+        <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6.5h6a3 3 0 0 1 0 6H7"/><path d="M6 4L3.5 6.5 6 9"/></svg>
+      </button>`}
+      <button type="button" class="row-action stage-btn" tabindex="-1" title="${staged ? '変更をステージ解除' : '変更をステージ'}" aria-label="${staged ? '変更をステージ解除' : '変更をステージ'}">
+        ${staged
+          ? '<svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3.5 8h9"/></svg>'
+          : '<svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>'}
+      </button>
+    </span>
     <span class="file-status st-${escapeHtml(code)}" title="${escapeHtml(statusTitle(code))}">${escapeHtml(code)}</span>
   `;
 
@@ -792,11 +944,11 @@ function buildFileRow(f, group) {
     discard: staged ? null : () => discardFile(f),
   };
 
-  row.querySelector('.stage-hit').addEventListener('click', (e) => {
+  row.querySelector('.stage-btn').addEventListener('click', (e) => {
     e.stopPropagation();
     row._actions.toggleStage();
   });
-  const act = row.querySelector('.row-action');
+  const act = row.querySelector('.discard-btn');
   if (act) {
     act.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -807,7 +959,7 @@ function buildFileRow(f, group) {
   return row;
 }
 
-function buildGroup(id, title, items, toolLabel, toolTitle, toolFn) {
+function buildGroup(id, title, items, toolIcon, toolTitle, toolFn) {
   const settings = loadSettings();
   const collapsed = Boolean(settings.collapsed[id]);
   const wrap = document.createElement('div');
@@ -821,9 +973,9 @@ function buildGroup(id, title, items, toolLabel, toolTitle, toolFn) {
   header.innerHTML = `
     <svg class="codicon group-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>
     <span class="group-title">${title}</span>
-    <span class="count-badge">${items.length}</span>
     <span class="group-spacer"></span>
-    <button type="button" class="link-btn" title="${toolTitle}">${toolLabel}</button>
+    <button type="button" class="group-action" title="${toolTitle}" aria-label="${toolTitle}">${toolIcon}</button>
+    <span class="count-badge">${items.length}</span>
   `;
   const toggle = () => {
     const s = loadSettings();
@@ -837,7 +989,7 @@ function buildGroup(id, title, items, toolLabel, toolTitle, toolFn) {
       toggle();
     }
   });
-  header.querySelector('.link-btn').addEventListener('click', (e) => {
+  header.querySelector('.group-action').addEventListener('click', (e) => {
     e.stopPropagation();
     toolFn();
   });
@@ -865,14 +1017,16 @@ function renderChanges() {
 
   const staged = stagedChanges();
   const unstaged = unstagedChanges();
+  const iconMinus = '<svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3.5 8h9"/></svg>';
+  const iconPlus = '<svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>';
 
   if (staged.length > 0) {
-    list.appendChild(buildGroup('staged', 'ステージ済み', staged, '全解除', 'すべてのステージを解除', unstageAll));
+    list.appendChild(buildGroup('staged', 'ステージされている変更', staged, iconMinus, 'すべての変更をステージ解除', unstageAll));
   }
   if (unstaged.length > 0 || staged.length === 0) {
-    const g = buildGroup('unstaged', '変更', unstaged, '全Add', 'すべての変更をステージ', stageAll);
+    const g = buildGroup('unstaged', '変更', unstaged, iconPlus, 'すべての変更をステージ', stageAll);
     if (unstaged.length === 0) {
-      g.querySelector('.link-btn').disabled = true;
+      g.querySelector('.group-action').disabled = true;
       const note = document.createElement('div');
       note.className = 'empty-note';
       note.textContent = '変更はありません';
@@ -894,16 +1048,17 @@ function updateCommitState() {
   const firstLine = msg.split('\n')[0];
   const len = [...firstLine].length;
   const counter = $('commitCounter');
-  counter.textContent = `${len}/50`;
+  counter.textContent = len > 0 ? `${len}/50` : '';
   counter.classList.toggle('warn', len > 50 && len <= 72);
   counter.classList.toggle('over', len > 72);
 
-  const amend = $('chkAmend').checked;
+  const amend = state.amendMode;
+  $('amendBanner').hidden = !amend;
   const stagedCount = stagedChanges().length;
   const btn = $('btnCommit');
   let reason = '';
   if (!hasRepo()) reason = 'リポジトリを開いてください';
-  else if (!amend && stagedCount === 0) reason = unstagedChanges().length > 0 ? 'ステージされたファイルがありません。ファイル左のチェックで追加してください' : 'コミットする変更がありません';
+  else if (!amend && stagedCount === 0) reason = unstagedChanges().length > 0 ? 'ステージされたファイルがありません。行の「＋」でステージしてください' : 'コミットする変更がありません';
   else if (!msg.trim()) reason = 'コミットメッセージを入力してください';
 
   const busy = state.busy.has('commit');
@@ -917,9 +1072,10 @@ function updateCommitState() {
   $('commitLabel').textContent = label;
 }
 
-async function handleAmendToggle() {
+async function enterAmendMode() {
+  state.amendMode = true;
   const input = $('commitMessage');
-  if ($('chkAmend').checked && !input.value.trim() && hasRepo()) {
+  if (!input.value.trim() && hasRepo()) {
     try {
       const d = await invoke('get_commit_detail', { repoPath: state.currentRepo, hash: 'HEAD' });
       if (d && !input.value.trim()) input.value = d.body ? `${d.subject}\n\n${d.body}` : d.subject;
@@ -927,6 +1083,13 @@ async function handleAmendToggle() {
       console.warn(err);
     }
   }
+  updateCommitState();
+  input.focus();
+  input.select();
+}
+
+function exitAmendMode() {
+  state.amendMode = false;
   updateCommitState();
 }
 
@@ -940,13 +1103,13 @@ async function handleCommit() {
   }
   const input = $('commitMessage');
   const message = input.value.trim();
-  const amend = $('chkAmend').checked;
+  const amend = state.amendMode;
 
   await runBusy('commit', $('btnCommit'), async () => {
     try {
       await invoke('commit_changes', { repoPath: state.currentRepo, message, amend });
       input.value = '';
-      $('chkAmend').checked = false;
+      state.amendMode = false;
       state.commitFilesCache.clear();
       state.commitDetailCache.clear();
       await refreshAll(true);
@@ -1130,6 +1293,11 @@ function renderGraph() {
     `;
     row._actions = { open: () => toggleCommitFiles(c) };
     row.addEventListener('click', () => toggleCommitFiles(c));
+    row.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openCommitMenu(e, c);
+    });
     block.appendChild(row);
 
     if (isExpanded) {
@@ -1656,7 +1824,6 @@ function renderMenu() {
   const item = $('menuAutoFetch');
   item.setAttribute('aria-checked', String(Boolean(s.autoFetch)));
   item.querySelector('.menu-check').textContent = s.autoFetch ? '✓' : '';
-  $('menuRemoveRepo').disabled = !state.currentRepo;
 }
 
 function toggleMenu() {
@@ -1675,9 +1842,60 @@ function closeMenu() {
   $('btnMenu').classList.remove('active');
 }
 
+function closeCommitMenu() {
+  $('commitMenu').classList.remove('open');
+}
+
+function openCommitMenu(e, commit) {
+  closeAllPopovers();
+  const menu = $('commitMenu');
+  menu.innerHTML = '';
+  const isHead = (commit.refs || []).some((r) => r.kind === 'head');
+  const items = [];
+  if (isHead) {
+    items.push({ label: '直前のコミットを修正 (amend)', run: () => enterAmendMode() });
+    items.push({ sep: true });
+  }
+  items.push(
+    { label: `ハッシュをコピー (${commit.shortHash})`, run: async () => { await copyText(commit.hash); showToast(`ハッシュをコピーしました: ${commit.shortHash}`, 'success'); } },
+    { label: 'メッセージをコピー', run: async () => { await copyText(commit.subject); showToast('コミットメッセージをコピーしました', 'success'); } },
+    { label: state.expandedCommitHash === commit.hash ? '変更ファイルを閉じる' : '変更ファイルを表示', run: () => toggleCommitFiles(commit) }
+  );
+
+  items.forEach((it) => {
+    if (it.sep) {
+      const sep = document.createElement('div');
+      sep.className = 'menu-sep';
+      menu.appendChild(sep);
+      return;
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'menu-item';
+    btn.setAttribute('role', 'menuitem');
+    btn.textContent = it.label;
+    btn.addEventListener('click', () => {
+      closeCommitMenu();
+      it.run();
+    });
+    menu.appendChild(btn);
+  });
+
+  menu.style.left = '0px';
+  menu.style.top = '0px';
+  menu.classList.add('open');
+  const rect = menu.getBoundingClientRect();
+  const x = Math.min(e.clientX, Math.max(8, window.innerWidth - rect.width - 8));
+  const y = Math.min(e.clientY, Math.max(8, window.innerHeight - rect.height - 8));
+  menu.style.left = `${x}px`;
+  menu.style.top = `${y}px`;
+}
+
 function closeAllPopovers() {
   closeMenu();
   closeBranchPopover();
+  closeRepoPopover();
+  closeCommitMenu();
 }
 
 function showShortcuts() {
@@ -1868,6 +2086,38 @@ function bindEvents() {
   // Accessible names for icon buttons
   document.querySelectorAll('button[title]:not([aria-label])').forEach((b) => b.setAttribute('aria-label', b.title.split('\n')[0]));
 
+  $('btnRepoPicker').addEventListener('click', (e) => {
+    e.stopPropagation();
+    openRepoPopover();
+  });
+  $('btnAddRepoPop').addEventListener('click', async () => {
+    closeRepoPopover();
+    await handleOpenRepo();
+  });
+  $('repoFilter').addEventListener('input', renderRepoList);
+  $('repoFilter').addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const first = $('repoList').querySelector('.repo-item');
+      if (first) first.focus();
+    } else if (e.key === 'Enter') {
+      const first = $('repoList').querySelector('.repo-item');
+      if (first) first.click();
+    }
+  });
+  $('repoList').addEventListener('keydown', (e) => {
+    const rows = Array.from($('repoList').querySelectorAll('.repo-item'));
+    const idx = rows.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' && rows[idx + 1]) {
+      e.preventDefault();
+      rows[idx + 1].focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (idx <= 0) $('repoFilter').focus();
+      else rows[idx - 1].focus();
+    }
+  });
+
   $('btnBranchPicker').addEventListener('click', (e) => {
     e.stopPropagation();
     openBranchPopover();
@@ -1909,7 +2159,6 @@ function bindEvents() {
   });
   $('menuPalette').addEventListener('click', () => { closeMenu(); openPalette(); });
   $('menuShortcuts').addEventListener('click', () => { closeMenu(); showShortcuts(); });
-  $('menuRemoveRepo').addEventListener('click', () => { closeMenu(); handleRemoveRepo(); });
   $('menuQuit').addEventListener('click', () => {
     closeMenu();
     if (isTauri) invoke('close_window');
@@ -1928,18 +2177,18 @@ function bindEvents() {
   });
 
   document.addEventListener('click', (e) => {
+    if (state.repoMenuOpen && !e.target.closest('.repo-picker-wrap')) closeRepoPopover();
     if (state.branchMenuOpen && !e.target.closest('.branch-picker-wrap')) closeBranchPopover();
     if (!e.target.closest('.menu-wrap')) closeMenu();
+    if (!e.target.closest('#commitMenu')) closeCommitMenu();
   });
 
-  $('repoSelect').addEventListener('change', (e) => selectRepo(e.target.value));
-  $('btnOpenRepo').addEventListener('click', handleOpenRepo);
   $('btnRefresh').addEventListener('click', () => refreshAll());
   $('btnFetch').addEventListener('click', () => doFetch());
   $('btnCommit').addEventListener('click', handleCommit);
   $('btnPush').addEventListener('click', handlePush);
   $('btnPull').addEventListener('click', handlePull);
-  $('chkAmend').addEventListener('change', handleAmendToggle);
+  $('btnCancelAmend').addEventListener('click', exitAmendMode);
   $('commitMessage').addEventListener('input', updateCommitState);
 
   $('btnPin').addEventListener('click', async () => {
@@ -2052,7 +2301,9 @@ function bindEvents() {
     if (e.key === 'Escape') {
       if (isModalOpen()) closeModal(null);
       else if (isPaletteOpen()) closePalette();
+      else if ($('commitMenu').classList.contains('open')) closeCommitMenu();
       else if ($('appMenu').classList.contains('open')) { closeMenu(); $('btnMenu').focus(); }
+      else if (state.repoMenuOpen) { closeRepoPopover(); $('btnRepoPicker').focus(); }
       else if (state.branchMenuOpen) { closeBranchPopover(); $('btnBranchPicker').focus(); }
       else if ($('toast').classList.contains('show') && $('toast').classList.contains('error')) hideToast();
       else if (state.isExpanded) setExpanded(false);
@@ -2124,7 +2375,9 @@ async function init() {
 
     renderRepoSelect();
     if (isTauri) {
-      await selectRepo(state.repos[0] || '');
+      const last = settings.lastRepo;
+      const initialRepo = last && state.repos.includes(last) ? last : (state.repos[0] || '');
+      await selectRepo(initialRepo);
     } else {
       await selectRepo('');
     }

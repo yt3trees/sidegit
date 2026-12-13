@@ -20,11 +20,8 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: Install Tauri CLI
-        uses: taiki-e/install-action@cargo-tauri
-
       - name: Build single portable sidegit.exe
-        run: cargo tauri build --no-bundle
+        run: npx --yes @tauri-apps/cli@2 build --no-bundle
 
       - name: Upload sidegit.exe artifact
         uses: actions/upload-artifact@v4

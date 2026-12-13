@@ -6,22 +6,44 @@
   <title>SideGit Diff</title>
   <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body class="diff-window">
   <div class="app">
     <div class="diff-toolbar">
       <div class="diff-meta" data-tauri-drag-region>
+        <span id="diffBadge" class="diff-context-badge" hidden></span>
         <span id="diffTitle" class="diff-title" data-tauri-drag-region>ファイルを選択してください</span>
         <span id="diffStats" class="diff-stats"></span>
       </div>
       <div class="titlebar-spacer" data-tauri-drag-region></div>
       <div class="diff-controls">
-        <button id="btnFlipDiff" class="btn-subtle" type="button" title="Diff ウィンドウを左隣/右隣へ移動">
+        <div id="diffWorkActions" class="diff-btn-group" hidden>
+          <button id="btnStageToggle" class="btn-subtle" type="button" title="このファイルを Stage / Unstage">Stage</button>
+          <button id="btnDiscardDiff" class="btn-subtle danger" type="button" title="このファイルの変更を破棄" hidden>破棄</button>
+        </div>
+        <div class="diff-btn-group" id="diffFileNav">
+          <button id="btnPrevFile" class="btn-subtle icon-only" type="button" title="前のファイル (Alt+↑ / K)" aria-label="前のファイル" disabled>
+            <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4L6 8l4 4"/></svg>
+          </button>
+          <span id="diffNavPos" class="diff-nav-pos"></span>
+          <button id="btnNextFile" class="btn-subtle icon-only" type="button" title="次のファイル (Alt+↓ / J)" aria-label="次のファイル" disabled>
+            <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>
+          </button>
+        </div>
+        <div class="diff-btn-group">
+          <button id="btnPrevHunk" class="btn-subtle icon-only" type="button" title="前の変更箇所 (P)" aria-label="前の変更箇所">
+            <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 10L8 6.5 11.5 10"/></svg>
+          </button>
+          <button id="btnNextHunk" class="btn-subtle icon-only" type="button" title="次の変更箇所 (N)" aria-label="次の変更箇所">
+            <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6L8 9.5 11.5 6"/></svg>
+          </button>
+        </div>
+        <button id="btnFlipDiff" class="btn-subtle" type="button" title="Diff の表示位置を左右で切り替え">
           <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 5.5h10M10.5 3L13 5.5 10.5 8M13 10.5H3M5.5 8L3 10.5 5.5 13"/>
           </svg>
-          <span id="diffSideLabel">左側</span>
+          <span id="diffSideLabel">右へ移動</span>
         </button>
-        <div class="segmented">
+        <div class="segmented" role="group" aria-label="Diff 表示モード">
           <button id="btnUnified" class="seg-btn active" type="button">Unified</button>
           <button id="btnSplit" class="seg-btn" type="button">Split</button>
         </div>
@@ -33,13 +55,16 @@
         </button>
       </div>
     </div>
-    <div id="diffBody" class="diff-body">
+    <div id="diffBody" class="diff-body" tabindex="0">
       <div class="diff-empty">変更ファイル、またはコミット内のファイルをクリックすると差分が表示されます。</div>
     </div>
   </div>
 
+  <script src="diff-render.js"></script>
   <script>
 (() => {
+  const { renderDiffBody, jumpHunk, loadSettings, saveSettings } = window.SideGitDiff;
+
   function getInvoke() {
     if (window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === 'function') {
       return window.__TAURI__.core.invoke;
@@ -57,124 +82,174 @@
     return null;
   }
 
+  const isTauri = Boolean(getInvoke());
   const invoke = (cmd, args) => {
     const fn = getInvoke();
     return fn ? fn(cmd, args) : Promise.resolve();
   };
 
-  let currentDiff = null;
-  let diffMode = 'unified';
-  let currentSide = 'left';
-
-  function escapeHtml(str) {
-    return String(str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
+  function sendRequest(payload) {
+    if (isTauri) {
+      invoke('diff_request', { payload });
+    } else if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ sidegit: 'diff-request', payload }, '*');
+    }
   }
 
-  function renderDiff() {
-    const titleEl = document.getElementById('diffTitle');
-    const statsEl = document.getElementById('diffStats');
-    const bodyEl = document.getElementById('diffBody');
+  const $ = (id) => document.getElementById(id);
+  let currentDiff = null;
+  let diffMode = loadSettings().diffMode === 'split' ? 'split' : 'unified';
+  let currentSide = 'left';
 
-    if (!currentDiff) {
-      titleEl.textContent = 'ファイルを選択してください';
-      statsEl.innerHTML = '';
-      bodyEl.innerHTML = '<div class="diff-empty">変更ファイル、またはコミット内のファイルをクリックすると差分が表示されます。</div>';
-      return;
-    }
-
-    titleEl.textContent = currentDiff.title || '';
-    statsEl.innerHTML = `<span class="add">+${currentDiff.additions || 0}</span><span class="del">-${currentDiff.deletions || 0}</span>`;
-
-    if (currentDiff.isBinary) {
-      bodyEl.innerHTML = '<div class="diff-empty">バイナリファイルのためテキスト差分を表示できません。</div>';
-      return;
-    }
-
-    if (!currentDiff.hunks || currentDiff.hunks.length === 0) {
-      bodyEl.innerHTML = '<div class="diff-empty">差分はありません。</div>';
-      return;
-    }
-
-    let html = '';
-    currentDiff.hunks.forEach((hunk) => {
-      html += `<div class="diff-hunk">${escapeHtml(hunk.header)}</div>`;
-      if (diffMode === 'unified') {
-        hunk.lines.forEach((l) => {
-          const sign = l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' ';
-          html += `<div class="diff-line ${l.kind}">
-            <span class="diff-ln">${l.oldLine ?? ''}</span>
-            <span class="diff-ln">${l.newLine ?? ''}</span>
-            <span class="diff-sign">${sign}</span>
-            <span>${escapeHtml(l.text)}</span>
-          </div>`;
-        });
-      } else {
-        hunk.lines.forEach((l) => {
-          if (l.kind === 'ctx') {
-            html += `<div class="diff-line split">
-              <span class="diff-ln">${l.oldLine ?? ''}</span>
-              <span class="split-cell ctx-l">${escapeHtml(l.text)}</span>
-              <span class="diff-ln">${l.newLine ?? ''}</span>
-              <span class="split-cell">${escapeHtml(l.text)}</span>
-            </div>`;
-          } else if (l.kind === 'del') {
-            html += `<div class="diff-line split">
-              <span class="diff-ln">${l.oldLine ?? ''}</span>
-              <span class="split-cell del">- ${escapeHtml(l.text)}</span>
-              <span class="diff-ln"></span>
-              <span class="split-cell"></span>
-            </div>`;
-          } else {
-            html += `<div class="diff-line split">
-              <span class="diff-ln"></span>
-              <span class="split-cell ctx-l"></span>
-              <span class="diff-ln">${l.newLine ?? ''}</span>
-              <span class="split-cell add">+ ${escapeHtml(l.text)}</span>
-            </div>`;
-          }
-        });
-      }
-    });
-
-    bodyEl.innerHTML = html;
-    bodyEl.scrollTop = 0;
+  function applyModeButtons() {
+    $('btnUnified').classList.toggle('active', diffMode === 'unified');
+    $('btnSplit').classList.toggle('active', diffMode === 'split');
   }
 
   function updateSideLabel(side) {
     currentSide = side === 'right' ? 'right' : 'left';
-    document.getElementById('diffSideLabel').textContent = currentSide === 'left' ? '左側' : '右側';
+    $('diffSideLabel').textContent = currentSide === 'left' ? '右へ移動' : '左へ移動';
   }
 
-  document.getElementById('btnUnified').addEventListener('click', () => {
+  function renderDiff() {
+    const titleEl = $('diffTitle');
+    const statsEl = $('diffStats');
+    const bodyEl = $('diffBody');
+    const badgeEl = $('diffBadge');
+    const workActions = $('diffWorkActions');
+    const navPos = $('diffNavPos');
+    const btnPrev = $('btnPrevFile');
+    const btnNext = $('btnNextFile');
+
+    if (!currentDiff) {
+      badgeEl.hidden = true;
+      workActions.hidden = true;
+      titleEl.textContent = 'ファイルを選択してください';
+      titleEl.title = '';
+      statsEl.innerHTML = '';
+      navPos.textContent = '';
+      btnPrev.disabled = true;
+      btnNext.disabled = true;
+      bodyEl.innerHTML = renderDiffBody(null, diffMode);
+      return;
+    }
+
+    const ctx = currentDiff.context || null;
+    if (ctx && ctx.label) {
+      badgeEl.textContent = ctx.label;
+      badgeEl.className = `diff-context-badge ${ctx.kind === 'work' ? (ctx.group === 's' ? 'staged' : 'unstaged') : 'commit'}`;
+      badgeEl.hidden = false;
+    } else {
+      badgeEl.hidden = true;
+    }
+
+    if (ctx && ctx.kind === 'work') {
+      workActions.hidden = false;
+      const isStaged = ctx.group === 's';
+      $('btnStageToggle').textContent = isStaged ? 'Unstage' : 'Stage';
+      $('btnStageToggle').title = isStaged ? 'ステージを解除' : 'ステージに追加 (git add)';
+      $('btnDiscardDiff').hidden = isStaged;
+    } else {
+      workActions.hidden = true;
+    }
+
+    const nav = currentDiff.nav || { index: -1, total: 0 };
+    const hasNav = nav.total > 1 && nav.index >= 0;
+    btnPrev.disabled = !hasNav;
+    btnNext.disabled = !hasNav;
+    navPos.textContent = nav.total > 0 && nav.index >= 0 ? `${nav.index + 1}/${nav.total}` : '';
+
+    titleEl.textContent = currentDiff.title || '';
+    titleEl.title = currentDiff.title || '';
+    statsEl.innerHTML = `<span class="add">+${currentDiff.additions || 0}</span><span class="del">-${currentDiff.deletions || 0}</span>`;
+    bodyEl.innerHTML = renderDiffBody(currentDiff, diffMode);
+    bodyEl.scrollTop = 0;
+  }
+
+  $('btnUnified').addEventListener('click', () => {
     diffMode = 'unified';
-    document.getElementById('btnUnified').classList.add('active');
-    document.getElementById('btnSplit').classList.remove('active');
+    saveSettings({ diffMode });
+    applyModeButtons();
     renderDiff();
   });
 
-  document.getElementById('btnSplit').addEventListener('click', () => {
+  $('btnSplit').addEventListener('click', () => {
     diffMode = 'split';
-    document.getElementById('btnSplit').classList.add('active');
-    document.getElementById('btnUnified').classList.remove('active');
+    saveSettings({ diffMode });
+    applyModeButtons();
     renderDiff();
   });
 
-  document.getElementById('btnFlipDiff').addEventListener('click', async () => {
+  $('btnFlipDiff').addEventListener('click', () => {
     const next = currentSide === 'left' ? 'right' : 'left';
     updateSideLabel(next);
-    await invoke('show_diff_window', { diff: null, side: next });
+    sendRequest({ action: 'side', side: next });
   });
 
-  document.getElementById('btnCloseDiff').addEventListener('click', () => {
-    invoke('hide_diff_window');
+  $('btnPrevFile').addEventListener('click', () => sendRequest({ action: 'nav', dir: -1 }));
+  $('btnNextFile').addEventListener('click', () => sendRequest({ action: 'nav', dir: 1 }));
+  $('btnPrevHunk').addEventListener('click', () => jumpHunk($('diffBody'), -1));
+  $('btnNextHunk').addEventListener('click', () => jumpHunk($('diffBody'), 1));
+
+  $('btnStageToggle').addEventListener('click', () => {
+    if (!currentDiff || !currentDiff.context || currentDiff.context.kind !== 'work') return;
+    sendRequest({ action: currentDiff.context.group === 's' ? 'unstage' : 'stage' });
+  });
+
+  $('btnDiscardDiff').addEventListener('click', () => {
+    sendRequest({ action: 'discard' });
+  });
+
+  $('btnCloseDiff').addEventListener('click', () => {
+    if (isTauri) invoke('hide_diff_window');
+    else sendRequest({ action: 'close' });
   });
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      invoke('hide_diff_window');
+      if (isTauri) invoke('hide_diff_window');
+      else sendRequest({ action: 'close' });
+    } else if (e.altKey && e.key === 'ArrowUp') {
+      e.preventDefault();
+      sendRequest({ action: 'nav', dir: -1 });
+    } else if (e.altKey && e.key === 'ArrowDown') {
+      e.preventDefault();
+      sendRequest({ action: 'nav', dir: 1 });
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === 'n' || e.key === 'N') {
+        e.preventDefault();
+        jumpHunk($('diffBody'), 1);
+      } else if (e.key === 'p' || e.key === 'P') {
+        e.preventDefault();
+        jumpHunk($('diffBody'), -1);
+      } else if (e.key === 'j' || e.key === 'J') {
+        e.preventDefault();
+        sendRequest({ action: 'nav', dir: 1 });
+      } else if (e.key === 'k' || e.key === 'K') {
+        e.preventDefault();
+        sendRequest({ action: 'nav', dir: -1 });
+      }
+    }
+  });
+
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'sidegit.settings.v1') {
+      const m = loadSettings().diffMode === 'split' ? 'split' : 'unified';
+      if (m !== diffMode) {
+        diffMode = m;
+        applyModeButtons();
+        renderDiff();
+      }
+    }
+  });
+
+  window.addEventListener('message', (e) => {
+    if (!e.data || !e.data.sidegit) return;
+    if (e.data.sidegit === 'diff-data') {
+      currentDiff = e.data.payload;
+      renderDiff();
+    } else if (e.data.sidegit === 'diff-side') {
+      updateSideLabel(e.data.payload);
     }
   });
 
@@ -188,6 +263,9 @@
       updateSideLabel(event.payload);
     });
   }
+
+  applyModeButtons();
+  updateSideLabel(loadSettings().diffSide === 'right' ? 'right' : 'left');
 })();
   </script>
 </body>

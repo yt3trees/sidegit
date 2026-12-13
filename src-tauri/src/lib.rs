@@ -339,7 +339,7 @@ fn toggle_diff_window(app: AppHandle, side: Option<String>) -> Result<bool, Stri
     }
 }
 
-/// 画面端 (右端または左端) にエッジタブ (幅 40px) として吸着収納 / 復帰する
+/// 画面端 (右端または左端) にエッジタブ (幅 44px) として吸着収納 / 復帰する
 #[tauri::command]
 fn set_window_docked(
     app: AppHandle,
@@ -373,8 +373,8 @@ fn set_window_docked(
 
     if docked {
         *guard = Some((cur_x, cur_y, cur_w.max(368.0), cur_h));
-        let dock_w = 40.0;
-        let dock_h = 136.0;
+        let dock_w = 54.0;
+        let dock_h = 104.0;
         let mut target_x = cur_x + cur_w - dock_w;
         let mut target_y = cur_y + (cur_h - dock_h) / 2.0;
 
@@ -436,6 +436,18 @@ async fn pick_repo_folder(app: AppHandle, window: WebviewWindow) -> Result<Optio
             let _ = tx.send(path);
         });
     rx.await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_in_explorer(path: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -649,6 +661,7 @@ pub fn run() {
             set_window_docked,
             set_always_on_top,
             pick_repo_folder,
+            open_in_explorer,
             hide_window,
             close_window,
             watch_repo,
