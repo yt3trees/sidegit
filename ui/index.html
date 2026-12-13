@@ -1713,14 +1713,18 @@ function playDockIntro() {
 // 起動時: 前回ドックしたまま終了していればタブ表示で復元する
 async function restoreDockState() {
   if (!isTauri) return;
+  const applyRestored = (edge) => {
+    if (state.isDocked) return;
+    state.isDocked = true;
+    document.body.classList.add('is-docked');
+    document.body.classList.toggle('dock-left', edge === 'left');
+    playDockIntro();
+  };
   try {
+    // Rust 側のドック復元がページ読み込みより後になることがあるため、先に通知を待ち受けてから状態を問い合わせる
+    await listen('dock-restored', (e) => applyRestored(e.payload));
     const info = await invoke('get_dock_state');
-    if (info && info.docked) {
-      state.isDocked = true;
-      document.body.classList.add('is-docked');
-      document.body.classList.toggle('dock-left', info.edge === 'left');
-      playDockIntro();
-    }
+    if (info && info.docked) applyRestored(info.edge);
   } catch {
     /* ignore */
   }

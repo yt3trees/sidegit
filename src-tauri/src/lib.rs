@@ -1218,6 +1218,15 @@ pub fn run() {
                     None => false,
                 };
                 if docked_ok {
+                    // ウィンドウはこの setup より先に作られて読み込みを始めているため、UI が先に
+                    // get_dock_state を呼ぶと「ドックしていない」と判定してしまう。ドック後に通知して追従させる
+                    let edge = app
+                        .state::<DockState>()
+                        .dock_edge
+                        .lock()
+                        .map(|e| e.clone())
+                        .unwrap_or_else(|_| "right".to_string());
+                    let _ = main_win.emit("dock-restored", edge);
                     // UI がドック表示に切り替わってから ui_ready で表示する。万一 JS が失敗しても出す
                     let fallback = main_win.clone();
                     tauri::async_runtime::spawn(async move {
