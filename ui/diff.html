@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>SideGit Diff</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="css/history.css">
 </head>
 <body class="diff-window">
   <div class="app">
@@ -16,6 +17,7 @@
       </div>
       <div class="titlebar-spacer" data-tauri-drag-region></div>
       <div class="diff-controls">
+        <button id="btnBackView" class="btn-subtle" type="button" hidden></button>
         <div id="diffWorkActions" class="diff-btn-group" hidden>
           <button id="btnStageToggle" class="btn-subtle" type="button" title="このファイルを Stage / Unstage">Stage</button>
           <button id="btnDiscardDiff" class="btn-subtle danger" type="button" title="このファイルの変更を破棄" hidden>破棄</button>
@@ -61,6 +63,7 @@
   </div>
 
   <script src="diff-render.js"></script>
+  <script src="js/history-view.js"></script>
   <script>
 (() => {
   const { renderDiffBody, jumpHunk, loadSettings, saveSettings } = window.SideGitDiff;
@@ -127,6 +130,8 @@
       titleEl.textContent = 'ファイルを選択してください';
       titleEl.title = '';
       statsEl.innerHTML = '';
+      $('btnBackView').hidden = true;
+      if (window.SideGitHistoryView) window.SideGitHistoryView.leave(bodyEl);
       navPos.textContent = '';
       btnPrev.disabled = true;
       btnNext.disabled = true;
@@ -159,8 +164,18 @@
     btnNext.disabled = !hasNav;
     navPos.textContent = nav.total > 0 && nav.index >= 0 ? `${nav.index + 1}/${nav.total}` : '';
 
+    $('btnBackView').hidden = !(ctx && ctx.back);
+    if (ctx && ctx.back) $('btnBackView').textContent = '← ' + ctx.back;
+
     titleEl.textContent = currentDiff.title || '';
     titleEl.title = currentDiff.title || '';
+    if (currentDiff.view && window.SideGitHistoryView) {
+      statsEl.innerHTML = '';
+      workActions.hidden = true;
+      window.SideGitHistoryView.render(currentDiff.view, bodyEl, sendRequest);
+      return;
+    }
+    if (window.SideGitHistoryView) window.SideGitHistoryView.leave(bodyEl);
     statsEl.innerHTML = `<span class="add">+${currentDiff.additions || 0}</span><span class="del">-${currentDiff.deletions || 0}</span>`;
     bodyEl.innerHTML = renderDiffBody(currentDiff, diffMode);
     bodyEl.scrollTop = 0;
@@ -186,6 +201,7 @@
     sendRequest({ action: 'side', side: next });
   });
 
+  $('btnBackView').addEventListener('click', () => sendRequest({ action: 'hist-back' }));
   $('btnPrevFile').addEventListener('click', () => sendRequest({ action: 'nav', dir: -1 }));
   $('btnNextFile').addEventListener('click', () => sendRequest({ action: 'nav', dir: 1 }));
   $('btnPrevHunk').addEventListener('click', () => jumpHunk($('diffBody'), -1));
