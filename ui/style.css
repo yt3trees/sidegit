@@ -73,10 +73,10 @@ body.is-docked {
 
 .dock-handle {
   --shape-rest: path('M46,0 C46,24 10,22 10,50 L10,118 C10,146 46,144 46,168 Z');
-  --shape-hover: path('M46,0 C46,18 3,20 3,46 L3,122 C3,148 46,150 46,168 Z');
+  --shape-hover: path('M46,0 C46,18 6,20 6,46 L6,122 C6,148 46,150 46,168 Z');
   --shape-flat: path('M46,0 C46,24 46,22 46,50 L46,118 C46,146 46,144 46,168 Z');
   --rim-rest: path('M46,0 C46,24 10,22 10,50 L10,118 C10,146 46,144 46,168');
-  --rim-hover: path('M46,0 C46,18 3,20 3,46 L3,122 C3,148 46,150 46,168');
+  --rim-hover: path('M46,0 C46,18 6,20 6,46 L6,122 C6,148 46,150 46,168');
   --rim-flat: path('M46,0 C46,24 46,22 46,50 L46,118 C46,146 46,144 46,168');
   --ease-fluid: cubic-bezier(0.34, 1.45, 0.5, 1);
   display: none;
@@ -99,12 +99,13 @@ body.is-docked {
   height: 100%;
   overflow: visible;
   pointer-events: none;
-  filter: drop-shadow(-3px 0 5px rgba(0, 0, 0, 0.5));
+  /* 影はウィンドウ (幅 46px) の中で消えきる大きさに抑える。はみ出すと端で切れて直線になる */
+  filter: drop-shadow(-0.5px 0 1px rgba(0, 0, 0, 0.35)) drop-shadow(-1.5px 0 3px rgba(0, 0, 0, 0.22));
 }
 
 body.dock-left .dock-shape {
   transform: scaleX(-1);
-  filter: drop-shadow(-3px 0 5px rgba(0, 0, 0, 0.5));
+  filter: drop-shadow(-0.5px 0 1px rgba(0, 0, 0, 0.35)) drop-shadow(-1.5px 0 3px rgba(0, 0, 0, 0.22));
 }
 
 .dock-body,
