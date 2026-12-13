@@ -5,7 +5,7 @@
   if (!SG || !Menu) return;
   const { invoke, state, showToast, showError, askChoice, copyText, refreshAll } = SG;
 
-  const hasRepo = () => Boolean(state.currentRepo);
+  const hasRepo = () => (typeof SG.hasRepo === 'function' ? SG.hasRepo() : Boolean(state.currentRepo));
 
   // -------------------------------------------------------------------------
   // Reusable text prompt dialog: promptText({title, message, placeholder, value}) -> string | null
