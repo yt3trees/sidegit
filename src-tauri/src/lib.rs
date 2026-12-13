@@ -1145,6 +1145,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(WatcherState {
             watcher: Mutex::new(None),
         })
@@ -1248,7 +1249,7 @@ pub fn run() {
             let menu = Menu::with_items(app, &[&show_item, &autostart_item, &sep_item, &quit_item])?;
 
             if let Some(icon) = app.default_window_icon().cloned() {
-                let _tray = TrayIconBuilder::new()
+                let _tray = TrayIconBuilder::with_id("sidegit-tray")
                     .icon(icon)
                     .tooltip("SideGit - Lightweight Git Client")
                     .menu(&menu)
@@ -1417,6 +1418,9 @@ pub fn run() {
             get_working_diff,
             get_commit_file_diff,
             show_diff_window,
+            ext_dashboard::get_repos_summary,
+            ext_dashboard::set_tray_summary,
+            ext_dashboard::notify_new_commits,
             hide_diff_window,
             toggle_diff_window,
             set_window_docked,

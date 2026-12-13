@@ -1733,6 +1733,7 @@ function startAutoFetch() {
   clearInterval(autoFetchTimer);
   autoFetchTimer = setInterval(() => {
     if (!loadSettings().autoFetch || !hasRepo()) return;
+    if (window.SideGit && window.SideGit.bgFetchEnabled && window.SideGit.bgFetchEnabled()) return; // 全リポジトリ fetch (js/dashboard.js) が担当
     const last = state.lastFetch.get(state.currentRepo || '__preview__') || 0;
     if (Date.now() - last >= AUTO_FETCH_MS - 1000) doFetch(true);
   }, 60 * 1000);
@@ -2046,6 +2047,7 @@ const palette = { items: [], filtered: [], index: 0 };
 function paletteCommands() {
   const cmds = [
     { label: 'Fetch', hint: 'コマンド', run: () => doFetch() },
+    { label: 'ダッシュボード (全リポジトリ)', hint: 'コマンド', run: () => window.SideGit.openDashboard && window.SideGit.openDashboard() },
     { label: 'Pull', hint: 'コマンド', run: handlePull },
     { label: 'Push', hint: 'コマンド', run: handlePush },
     { label: 'すべての変更をステージ', hint: 'コマンド', run: stageAll },
