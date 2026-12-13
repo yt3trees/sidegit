@@ -13,6 +13,7 @@
     "core:window:allow-set-always-on-top",
     "core:window:allow-set-size",
     "core:window:allow-set-position",
-    "dialog:allow-open"
+    "dialog:allow-open",
+    "notification:default"
   ]
 }

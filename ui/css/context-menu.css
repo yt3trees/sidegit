@@ -1,0 +1,19 @@
+.ctx-menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 180px;
+  max-width: calc(100vw - 8px);
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.ctx-item {
+  width: 100%;
+}
+.ctx-sep {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--border-subtle);
+}

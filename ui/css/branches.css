@@ -1,0 +1,14 @@
+/* Feature: branches */
+.br-meta { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-shrink: 0; font-family: var(--font-ui); font-size: 11px; color: var(--text-dim, #8b949e); }
+.br-sync { color: var(--blue); font-family: var(--font-mono); }
+.br-gone { color: #d29922; }
+.br-prompt-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; z-index: 10000; }
+.br-prompt { background: var(--surface, #161b22); border: 1px solid var(--border, #30363d); border-radius: 8px; padding: 16px; width: 360px; max-width: 90vw; display: flex; flex-direction: column; gap: 8px; color: var(--text); }
+.br-prompt-title { font-weight: 600; }
+.br-prompt-label { font-size: 12px; opacity: .8; }
+.br-prompt-input { background: var(--bg, #0d1117); color: var(--text); border: 1px solid var(--border, #30363d); border-radius: 5px; padding: 6px 8px; font-family: var(--font-mono); font-size: 12px; }
+.br-prompt-input:focus { outline: none; border-color: var(--blue); }
+.br-prompt-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.br-btn { background: transparent; color: var(--text); border: 1px solid var(--border, #30363d); border-radius: 5px; padding: 4px 12px; cursor: pointer; }
+.br-btn:hover { background: var(--surface-hover); }
+.br-btn.primary { background: var(--blue); color: #fff; border-color: var(--blue); }

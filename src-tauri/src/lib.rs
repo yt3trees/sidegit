@@ -1,4 +1,11 @@
 mod git;
+mod ext_hunk;
+mod ext_stash;
+mod ext_branches;
+mod ext_ctxmenu;
+mod ext_history;
+mod ext_search;
+mod ext_dashboard;
 
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
@@ -1138,6 +1145,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(WatcherState {
             watcher: Mutex::new(None),
         })
@@ -1241,7 +1249,7 @@ pub fn run() {
             let menu = Menu::with_items(app, &[&show_item, &autostart_item, &sep_item, &quit_item])?;
 
             if let Some(icon) = app.default_window_icon().cloned() {
-                let _tray = TrayIconBuilder::new()
+                let _tray = TrayIconBuilder::with_id("sidegit-tray")
                     .icon(icon)
                     .tooltip("SideGit - Lightweight Git Client")
                     .menu(&menu)
@@ -1389,7 +1397,9 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            ext_hunk::hunk_apply,
             get_repo_status,
+            ext_search::search_commits,
             stage_file,
             unstage_file,
             stage_all,
@@ -1398,6 +1408,13 @@ pub fn run() {
             commit_changes,
             fetch_repo,
             stash_push,
+            ext_stash::stash_list,
+            ext_stash::stash_push_ext,
+            ext_stash::stash_pop,
+            ext_stash::stash_apply,
+            ext_stash::stash_drop,
+            ext_stash::undo_commit_info,
+            ext_stash::undo_last_commit,
             get_commit_detail,
             diff_request,
             push_repo,
@@ -1405,11 +1422,22 @@ pub fn run() {
             list_branches,
             checkout_branch,
             create_branch,
+            ext_branches::ext_list_branches,
+            ext_branches::ext_push_branch,
+            ext_branches::ext_delete_branch,
+            ext_branches::ext_delete_remote_branch,
+            ext_branches::ext_rename_branch,
+            ext_branches::ext_create_branch_from,
+            ext_branches::ext_merge_branch,
+            ext_branches::ext_merge_abort,
             get_commit_log,
             get_commit_files,
             get_working_diff,
             get_commit_file_diff,
             show_diff_window,
+            ext_dashboard::get_repos_summary,
+            ext_dashboard::set_tray_summary,
+            ext_dashboard::notify_new_commits,
             hide_diff_window,
             toggle_diff_window,
             set_window_docked,
@@ -1423,6 +1451,19 @@ pub fn run() {
             get_autostart,
             set_autostart,
             watch_repo,
+            ext_ctxmenu::ctx_reveal_in_explorer,
+            ext_ctxmenu::ctx_open_default,
+            ext_ctxmenu::ctx_add_to_gitignore,
+            ext_ctxmenu::ctx_checkout_detached,
+            ext_ctxmenu::ctx_create_branch_at,
+            ext_ctxmenu::ctx_create_tag,
+            ext_ctxmenu::ctx_cherry_pick,
+            ext_ctxmenu::ctx_revert_commit,
+            ext_ctxmenu::ctx_abort_op,
+            ext_ctxmenu::ctx_reset_to,
+            ext_history::get_file_history,
+            ext_history::get_file_commit_diff,
+            ext_history::get_file_blame,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SideGit");

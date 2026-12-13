@@ -109,12 +109,12 @@ pub struct DiffResult {
     pub hunks: Vec<DiffHunk>,
 }
 
-async fn run_git(repo_path: &str, args: &[&str]) -> Result<String, String> {
+pub(crate) async fn run_git(repo_path: &str, args: &[&str]) -> Result<String, String> {
     run_git_inner(repo_path, args, false).await
 }
 
 /// 認証プロンプトで止まらないようにして実行する (バックグラウンド fetch 用)
-async fn run_git_noprompt(repo_path: &str, args: &[&str]) -> Result<String, String> {
+pub(crate) async fn run_git_noprompt(repo_path: &str, args: &[&str]) -> Result<String, String> {
     run_git_inner(repo_path, args, true).await
 }
 
@@ -560,7 +560,7 @@ pub async fn get_commit_files(repo_path: &str, hash: &str) -> Result<Vec<CommitF
     Ok(files)
 }
 
-fn parse_unified_diff(title: String, raw_diff: &str) -> DiffResult {
+pub(crate) fn parse_unified_diff(title: String, raw_diff: &str) -> DiffResult {
     let mut additions = 0u32;
     let mut deletions = 0u32;
     let mut is_binary = false;
