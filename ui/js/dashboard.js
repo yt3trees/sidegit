@@ -1,4 +1,4 @@
-// Feature: dashboard (multi-repo summary, background fetch for all repos, notifications, tray summary).
+// Feature: multi-repo status (badges in the repo switcher, fetch for all repos, notifications, tray summary).
 // Uses window.SideGit (see index.html).
 (() => {
   const S = window.SideGit;
@@ -13,7 +13,6 @@
     summaries: new Map(), // path -> summary
     prevBehind: new Map(), // path -> behind (baseline for notifications)
     prevRef: new Map(), // path -> "branch|upstream" (ブランチを切り替えたら基準を取り直す)
-    open: false,
     fetching: false,
     lastTray: '',
   };
@@ -57,7 +56,7 @@
       if (!state.repos.includes(p)) { dash.summaries.delete(p); dash.prevBehind.delete(p); dash.prevRef.delete(p); }
     }
     updateTray();
-    if (dash.open) renderDashboard();
+    renderRepoStatus();
   }
 
   function updateTray() {
@@ -104,7 +103,7 @@
   async function fetchAll({ force = false } = {}) {
     if (dash.fetching) return;
     dash.fetching = true;
-    renderDashboard();
+    renderRepoStatus();
     const minMs = bgMinutes() * 60 * 1000;
     let done = 0;
     try {
@@ -118,12 +117,12 @@
       }
     } finally {
       dash.fetching = false;
-      renderDashboard();
+      renderRepoStatus();
     }
     if (force) showToast(`${done} 件のリポジトリを fetch しました`, 'success');
   }
 
-  // 自動 fetch は開いているリポジトリだけを対象にする (全リポジトリはダッシュボードの「すべて Fetch」で手動)
+  // 自動 fetch は開いているリポジトリだけを対象にする (全リポジトリはリポジトリ切替の「すべて Fetch」で手動)
   async function fetchCurrent() {
     const p = state.currentRepo;
     if (!p || dash.fetching) return;
@@ -131,7 +130,7 @@
     const sm = dash.summaries.get(p);
     if (sm && sm.error) return;
     await fetchOne(p, { notify: true });
-    if (dash.open) renderDashboard();
+    renderRepoStatus();
   }
 
   let bgTimer = null;
@@ -144,111 +143,68 @@
     }, 60 * 1000);
   }
 
-  // ---- dashboard view -----------------------------------------------------
+  // ---- repo switcher status (badges in the repo popover) -------------------
   function fetchAgeLabel(path) {
     const t = state.lastFetch.get(path);
     if (!t) return 'fetch 未実施';
-    const l = relTime(Math.floor(t / 1000));
-    return `fetch ${l}`;
+    return `fetch ${relTime(Math.floor(t / 1000))}`;
   }
 
-  function cardHtml(path) {
+  function repoStatusHtml(path) {
     const sm = dash.summaries.get(path);
-    const cur = path === state.currentRepo ? ' current' : '';
-    const name = escapeHtml(basename(path));
-    const pathHtml = `<div class="dash-path" title="${escapeHtml(path)}"><bdi>${escapeHtml(path)}</bdi></div>`;
-    if (!sm) {
-      return `<button class="dash-card${cur}" data-path="${escapeHtml(path)}"><div class="dash-row"><span class="dash-name">${name}</span><span class="dash-fetch">読み込み中...</span></div>${pathHtml}</button>`;
-    }
-    if (sm.error) {
-      return `<button class="dash-card error${cur}" data-path="${escapeHtml(path)}"><div class="dash-row"><span class="dash-name">${name}</span></div><div class="dash-err" title="${escapeHtml(sm.error)}">${escapeHtml(sm.error)}</div>${pathHtml}</button>`;
-    }
+    if (!sm) return '';
+    if (sm.error) return `<span class="dash-pill error" title="${escapeHtml(sm.error)}">エラー</span>`;
     const pills = [];
-    if (sm.changes > 0) pills.push(`<span class="dash-pill changes" title="未コミットの変更">変更 ${sm.changes}</span>`);
-    if (sm.ahead > 0) pills.push(`<span class="dash-pill ahead" title="Push 待ちのコミット">↑${sm.ahead}</span>`);
-    if (sm.behind > 0) pills.push(`<span class="dash-pill behind" title="Pull できるコミット">↓${sm.behind}</span>`);
+    if (sm.changes > 0) pills.push(`<span class="dash-pill changes">変更 ${sm.changes}</span>`);
+    if (sm.ahead > 0) pills.push(`<span class="dash-pill ahead">↑${sm.ahead}</span>`);
+    if (sm.behind > 0) pills.push(`<span class="dash-pill behind">↓${sm.behind}</span>`);
     if (!pills.length) pills.push('<span class="dash-pill clean">クリーン</span>');
-    return `<button class="dash-card${cur}" data-path="${escapeHtml(path)}">
-      <div class="dash-row"><span class="dash-name">${name}</span><span class="dash-fetch">${escapeHtml(fetchAgeLabel(path))}</span></div>
-      <div class="dash-row"><span class="dash-branch" title="${escapeHtml(sm.upstream || '')}">${escapeHtml(sm.branch || '-')}</span>${pills.join('')}</div>
-      ${pathHtml}</button>`;
+    return pills.join('');
   }
 
-  function renderDashboard() {
-    const root = $('dashOverlay');
-    if (!root) return;
-    const list = root.querySelector('.dash-list');
-    if (!state.repos.length) {
-      list.innerHTML = '<div class="dash-empty">登録されたリポジトリがありません</div>';
-    } else {
-      list.innerHTML = state.repos.map(cardHtml).join('');
-    }
-    root.querySelector('[data-act="fetchAll"]').disabled = dash.fetching;
-    root.querySelector('[data-act="fetchAll"]').textContent = dash.fetching ? 'Fetch 中...' : 'すべて Fetch';
-    const m = bgMinutes();
-    root.querySelector('.dash-foot').textContent = m > 0 ? `バックグラウンド fetch: ${m} 分ごと` : 'バックグラウンド fetch: オフ (メニューから設定)';
+  function repoStatusTitle(path) {
+    const sm = dash.summaries.get(path);
+    if (!sm) return '';
+    if (sm.error) return sm.error;
+    const lines = [`${sm.branch || '-'}${sm.upstream ? ` → ${sm.upstream}` : ''}`];
+    if (sm.changes > 0) lines.push(`未コミットの変更 ${sm.changes}`);
+    if (sm.ahead > 0) lines.push(`Push 待ち ${sm.ahead}`);
+    if (sm.behind > 0) lines.push(`Pull できる ${sm.behind}`);
+    lines.push(fetchAgeLabel(path));
+    return lines.join('\n');
   }
 
-  function ensureOverlay() {
-    if ($('dashOverlay')) return;
-    const el = document.createElement('div');
-    el.id = 'dashOverlay';
-    el.className = 'dash-overlay';
-    el.innerHTML = `<div class="dash-head">
-        <span class="dash-title">ダッシュボード</span>
-        <button type="button" class="dash-btn" data-act="refresh">すべて更新</button>
-        <button type="button" class="dash-btn" data-act="fetchAll">すべて Fetch</button>
-        <button type="button" class="icon-btn small" data-act="close" title="閉じる (Esc)"><svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-      </div>
-      <div class="dash-list"></div>
-      <div class="dash-foot"></div>`;
-    document.body.appendChild(el);
-    el.addEventListener('click', async (e) => {
-      const act = e.target.closest('[data-act]');
-      if (act) {
-        const a = act.dataset.act;
-        if (a === 'close') closeDashboard();
-        else if (a === 'refresh') { await refreshSummary(); showToast('すべて更新しました'); }
-        else if (a === 'fetchAll') fetchAll({ force: true });
-        return;
-      }
-      const card = e.target.closest('.dash-card');
-      if (card) {
-        closeDashboard();
-        S.selectRepo(card.dataset.path);
-      }
+  function renderRepoStatus() {
+    if (!state.repoMenuOpen) return;
+    document.querySelectorAll('#repoList [data-status-path]').forEach((el) => {
+      const p = el.dataset.statusPath;
+      el.innerHTML = repoStatusHtml(p);
+      el.title = repoStatusTitle(p);
     });
+    const btn = $('btnFetchAllRepos');
+    if (btn) {
+      btn.disabled = dash.fetching;
+      btn.textContent = dash.fetching ? 'Fetch 中...' : 'すべて Fetch';
+      const m = bgMinutes();
+      btn.title = `登録しているすべてのリポジトリを fetch\n自動 fetch (開いているリポジトリ): ${m > 0 ? `${m} 分ごと` : 'オフ'}`;
+    }
   }
 
-  function openDashboard() {
-    ensureOverlay();
-    dash.open = true;
-    $('dashOverlay').classList.add('open');
-    $('btnDashboard') && $('btnDashboard').classList.add('active');
-    renderDashboard();
-    refreshSummary();
+  function injectRepoPopover() {
+    const foot = document.querySelector('#repoPopover .repo-pop-foot');
+    if (!foot || $('btnFetchAllRepos')) return;
+    const b = document.createElement('button');
+    b.id = 'btnFetchAllRepos';
+    b.type = 'button';
+    b.className = 'dash-btn';
+    b.textContent = 'すべて Fetch';
+    b.addEventListener('click', (e) => { e.stopPropagation(); fetchAll({ force: true }); });
+    foot.appendChild(b);
   }
-  function closeDashboard() {
-    dash.open = false;
-    const el = $('dashOverlay');
-    if (el) el.classList.remove('open');
-    $('btnDashboard') && $('btnDashboard').classList.remove('active');
-  }
-  const toggleDashboard = () => (dash.open ? closeDashboard() : openDashboard());
 
   // ---- menu / titlebar injection -------------------------------------------
   function injectUi() {
-    const right = document.querySelector('.titlebar-right');
-    if (right && !$('btnDashboard')) {
-      const b = document.createElement('button');
-      b.id = 'btnDashboard';
-      b.className = 'icon-btn';
-      b.type = 'button';
-      b.title = 'ダッシュボード (全リポジトリの状態)';
-      b.innerHTML = '<svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"><rect x="2" y="2.5" width="5" height="5" rx="1"/><rect x="9" y="2.5" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="4.5" rx="1"/><rect x="9" y="9" width="5" height="4.5" rx="1"/></svg>';
-      b.addEventListener('click', toggleDashboard);
-      right.insertBefore(b, right.firstChild);
-    }
+    injectRepoPopover();
 
     const menu = $('appMenu');
     const old = $('menuAutoFetch');
@@ -291,13 +247,6 @@
     sep.className = 'menu-sep';
     frag.appendChild(sep);
     old.parentNode.insertBefore(frag, old.nextSibling);
-    const dashItem = document.createElement('button');
-    dashItem.type = 'button';
-    dashItem.className = 'menu-item';
-    dashItem.setAttribute('role', 'menuitem');
-    dashItem.innerHTML = '<span class="menu-check"></span><span>ダッシュボード</span>';
-    dashItem.addEventListener('click', () => { $('appMenu').classList.remove('open'); $('btnMenu').classList.remove('active'); openDashboard(); });
-    menu.insertBefore(dashItem, $('menuPalette') || null);
     $('btnMenu').addEventListener('click', renderMenuExtra);
     renderMenuExtra();
   }
@@ -316,12 +265,8 @@
     }
   }
 
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && dash.open) { closeDashboard(); e.stopPropagation(); }
-  }, true);
-
-  // keep the card list's relative fetch times fresh
-  setInterval(() => { if (dash.open) renderDashboard(); }, 30 * 1000);
+  // keep relative fetch times fresh while the popover is open
+  setInterval(renderRepoStatus, 30 * 1000);
   setInterval(() => { if (state.repos.length) refreshSummary(); }, SUMMARY_REFRESH_MS);
 
   injectUi();
@@ -329,6 +274,8 @@
   // Initial baseline summary (also feeds the tray tooltip) once repos are loaded.
   setTimeout(() => refreshSummary(), 1500);
 
-  S.openDashboard = openDashboard;
+  S.repoStatusHtml = repoStatusHtml;
+  S.onRepoPopoverOpen = () => { renderRepoStatus(); refreshSummary(); };
+  S.fetchAllRepos = () => fetchAll({ force: true });
   S.bgFetchEnabled = () => bgMinutes() > 0;
 })();

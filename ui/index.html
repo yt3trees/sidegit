@@ -78,7 +78,7 @@
               </button>
             </div>
             <div id="repoList" class="repo-list" role="listbox"></div>
-            <div class="repo-pop-foot">フォルダをドラッグ&amp;ドロップでも追加できます</div>
+            <div class="repo-pop-foot"><span class="repo-pop-hint">フォルダをドラッグ&amp;ドロップでも追加できます</span></div>
           </div>
         </div>
       </div>
@@ -683,6 +683,7 @@ function openRepoPopover() {
   input.value = '';
   renderRepoList();
   input.focus();
+  if (window.SideGit && window.SideGit.onRepoPopoverOpen) window.SideGit.onRepoPopoverOpen();
 }
 
 function renderRepoList() {
@@ -719,6 +720,7 @@ function renderRepoList() {
         <div class="repo-item-name">${escapeHtml(basename(p))}</div>
         <div class="repo-item-path">${escapeHtml(p)}</div>
       </div>
+      <div class="repo-item-status" data-status-path="${escapeHtml(p)}">${window.SideGit && window.SideGit.repoStatusHtml ? window.SideGit.repoStatusHtml(p) : ''}</div>
       <div class="repo-item-actions">
         <button type="button" class="row-action open-folder-btn" tabindex="-1" title="エクスプローラーで開く" aria-label="エクスプローラーで開く">
           <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5H3.5v9h9V10"/><path d="M8.5 3.5h4v4M12.5 3.5L7.5 8.5"/></svg>
@@ -2176,7 +2178,7 @@ const palette = { items: [], filtered: [], index: 0 };
 function paletteCommands() {
   const cmds = [
     { label: 'Fetch', hint: 'コマンド', run: () => doFetch() },
-    { label: 'ダッシュボード (全リポジトリ)', hint: 'コマンド', run: () => window.SideGit.openDashboard && window.SideGit.openDashboard() },
+    { label: 'すべてのリポジトリを Fetch', hint: 'コマンド', run: () => window.SideGit.fetchAllRepos && window.SideGit.fetchAllRepos() },
     { label: 'Pull', hint: 'コマンド', run: handlePull },
     { label: 'Push', hint: 'コマンド', run: handlePush },
     { label: 'すべての変更をステージ', hint: 'コマンド', run: stageAll },
