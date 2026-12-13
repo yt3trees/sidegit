@@ -334,6 +334,8 @@ const state = {
   currentRepo: '',
   status: null,
   commits: [],
+  logState: 'ready', // 'loading' | 'ready' | 'error'
+  logError: '',
   logLimit: LOG_PAGE,
   logFilter: '',
   expandedCommitHash: null,
@@ -880,10 +882,23 @@ async function runRefresh(silent, seq) {
       state.status = status;
       renderAll();
     });
+    if (state.commits.length === 0) {
+      state.logState = 'loading';
+      state.logError = '';
+      renderGraph();
+    }
     const pLog = invoke('get_commit_log', { repoPath: repo, limit: state.logLimit }).then((commits) => {
       if (stale()) return;
       state.commits = commits;
+      state.logState = 'ready';
+      state.logError = '';
       renderAll();
+    }, (err) => {
+      if (stale()) return;
+      state.logState = 'error';
+      state.logError = String((err && err.message) || err);
+      renderAll();
+      throw err;
     });
     const results = await Promise.allSettled([pStatus, pLog]);
     if (repo !== state.currentRepo) return; // switched while loading
@@ -1415,7 +1430,12 @@ function renderGraph() {
   container.classList.toggle('no-graph', filtering);
 
   if (commits.length === 0) {
-    container.innerHTML = `<div class="empty-note">${filtering ? '一致するコミットはありません' : 'コミット履歴がありません'}</div>`;
+    let msg;
+    if (filtering) msg = '一致するコミットはありません';
+    else if (state.logState === 'loading') msg = '履歴を読み込み中...';
+    else if (state.logState === 'error') msg = `履歴の取得に失敗しました: ${escapeHtml(state.logError)}`;
+    else msg = 'コミット履歴がありません';
+    container.innerHTML = `<div class="empty-note">${msg}</div>`;
     return;
   }
 

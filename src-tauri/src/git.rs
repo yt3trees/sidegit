@@ -514,8 +514,21 @@ pub async fn get_commit_log(repo_path: &str, limit: usize) -> Result<Vec<CommitI
         // --all は refs/copilot/ 等の非ブランチ ref まで拾うため、表示対象を明示する
         &["log", "-n", &limit_str, "--branches", "--remotes", "--tags", "HEAD", "--topo-order", &format!("--format={format}")],
     )
-    .await
-    .unwrap_or_default();
+    .await;
+    // コミットがまだ無いリポジトリは HEAD が解決できず失敗する。これは「履歴なし」として扱い、
+    // それ以外の失敗は握りつぶさず UI に返す (空表示と区別できなくなるため)
+    let out = match out {
+        Ok(s) => s,
+        Err(e)
+            if e.contains("does not have any commits")
+                || e.contains("bad default revision")
+                || e.contains("unknown revision")
+                || e.contains("ambiguous argument 'HEAD'") =>
+        {
+            String::new()
+        }
+        Err(e) => return Err(e),
+    };
 
     let mut commits = Vec::new();
     // 簡易レーン割り当て (SVG グラフ描画用)
