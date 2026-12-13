@@ -141,6 +141,10 @@
 
   // 簡易入力ダイアログ (askChoice は入力欄を持たないため専用に用意)
   function promptName(title, label, initial) {
+    const shared = window.SideGit && window.SideGit.promptText;
+    if (typeof shared === 'function') {
+      return shared({ title, message: label, value: initial || '' }).then((v) => (v == null ? null : v.trim() || null));
+    }
     return new Promise((resolve) => {
       const wrap = document.createElement('div');
       wrap.className = 'br-prompt-backdrop';

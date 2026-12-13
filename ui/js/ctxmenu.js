@@ -225,6 +225,13 @@
     const items = [];
     if (isHead && typeof SG.enterAmendMode === 'function') {
       items.push({ label: '直前のコミットを修正 (amend)', action: () => SG.enterAmendMode() });
+      if (typeof SG.undoLastCommit === 'function') {
+        items.push({
+          label: '直前のコミットを取り消す (変更はステージに残す)',
+          disabled: !(c.parents && c.parents.length > 0),
+          action: () => SG.undoLastCommit(),
+        });
+      }
       items.push({ separator: true });
     }
     items.push(
