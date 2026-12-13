@@ -1046,25 +1046,6 @@ body.is-mini .sidebar {
   border-color: var(--blue);
 }
 
-.commit-counter {
-  position: absolute;
-  right: 8px;
-  bottom: 6px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-dim);
-  pointer-events: none;
-}
-
-.commit-counter.warn {
-  color: var(--amber);
-}
-
-.commit-counter.over {
-  color: var(--red);
-  font-weight: 700;
-}
-
 .context-menu {
   position: fixed;
   width: 224px;

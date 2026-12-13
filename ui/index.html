@@ -214,7 +214,6 @@
           </div>
           <div class="commit-input-wrap">
             <textarea id="commitMessage" class="commit-input" rows="2" placeholder="コミットメッセージ (Ctrl+Enter でコミット)" spellcheck="false"></textarea>
-            <span id="commitCounter" class="commit-counter" title="1行目の文字数 (50字以内を推奨)"></span>
           </div>
           <button id="btnCommit" class="btn-commit" type="button" disabled>
             <span class="spinner"></span>
@@ -1121,13 +1120,6 @@ function renderChanges() {
 // --- Commit box -------------------------------------------------------------
 function updateCommitState() {
   const msg = $('commitMessage').value;
-  const firstLine = msg.split('\n')[0];
-  const len = [...firstLine].length;
-  const counter = $('commitCounter');
-  counter.textContent = len > 0 ? `${len}/50` : '';
-  counter.classList.toggle('warn', len > 50 && len <= 72);
-  counter.classList.toggle('over', len > 72);
-
   const amend = state.amendMode;
   $('amendBanner').hidden = !amend;
   const stagedCount = stagedChanges().length;
