@@ -155,7 +155,9 @@ fn build_patch(
 
 fn base_command(repo_path: &str) -> Command {
     let mut cmd = Command::new("git");
-    cmd.arg("-c")
+    // パスはワイルドカードとして解釈しない ("[x]y.txt" の差分に "xy.txt" が混ざるのを防ぐ)
+    cmd.arg("--literal-pathspecs")
+        .arg("-c")
         .arg("core.quotepath=false")
         .arg("-c")
         .arg("color.ui=false")
@@ -355,6 +357,31 @@ mod tests {
         let o = Command::new("git").args(args).current_dir(dir).output().unwrap();
         assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8_lossy(&o.stdout).to_string()
+    }
+
+    /// "[ab].md" の hunk 操作に、ワイルドカードとして一致する "a.md" の差分が混ざらないこと
+    #[test]
+    fn bracket_file_name_hunk_is_literal() {
+        let dir = std::env::temp_dir().join(format!("sidegit_hunk_lit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        sh(&dir, &["init", "-q"]);
+        sh(&dir, &["config", "user.email", "t@t"]);
+        sh(&dir, &["config", "user.name", "t"]);
+        std::fs::write(dir.join("[ab].md"), "x\n").unwrap();
+        std::fs::write(dir.join("a.md"), "y\n").unwrap();
+        sh(&dir, &["add", "."]);
+        sh(&dir, &["commit", "-qm", "init"]);
+        std::fs::write(dir.join("[ab].md"), "X\n").unwrap();
+        std::fs::write(dir.join("a.md"), "Y\n").unwrap();
+        let repo = dir.to_str().unwrap();
+        let raw = git_diff_bytes(repo, false, "[ab].md").unwrap();
+        let p = parse_diff(&raw);
+        assert_eq!(p.hunks.len(), 1);
+        assert_eq!(p.hunks[0].lines.len(), 2);
+        apply_hunk_blocking(repo, "[ab].md", "stage", 0, &p.hunks[0].header.clone(), None).unwrap();
+        assert_eq!(sh(&dir, &["diff", "--cached", "--name-only"]).trim(), "[ab].md");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 // Feature module: search - server-side commit search (git log filtering)
-use crate::git::run_git;
+use crate::git::{run_git, run_git_glob};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -95,7 +95,8 @@ pub async fn search_commits(
     }
 
     let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    let out = run_git(&repo_path, &refs).await?;
+    // path: はユーザーが入力するパターンなので、ワイルドカード (*.rs など) を有効にする
+    let out = run_git_glob(&repo_path, &refs).await?;
     let mut hits: Vec<SearchHit> = out.lines().filter_map(parse_line).collect();
 
     // 自由入力がハッシュ (先頭一致) ならそのコミットを先頭に加える

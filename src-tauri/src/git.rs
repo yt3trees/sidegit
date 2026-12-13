@@ -113,19 +113,29 @@ pub struct DiffResult {
     pub hunks: Vec<DiffHunk>,
 }
 
+/// パス (pathspec) はワイルドカードとして解釈せず、名前どおりに一致させる。
+/// "[x]y.txt" を "xy.txt" にも一致させてしまい、別のファイルを削除・ステージするのを防ぐ
 pub(crate) async fn run_git(repo_path: &str, args: &[&str]) -> Result<String, String> {
-    run_git_inner(repo_path, args, false).await
+    run_git_inner(repo_path, args, false, true).await
 }
 
 /// 認証プロンプトで止まらないようにして実行する (バックグラウンド fetch 用)
 pub(crate) async fn run_git_noprompt(repo_path: &str, args: &[&str]) -> Result<String, String> {
-    run_git_inner(repo_path, args, true).await
+    run_git_inner(repo_path, args, true, true).await
 }
 
-async fn run_git_inner(repo_path: &str, args: &[&str], no_prompt: bool) -> Result<String, String> {
+/// pathspec のワイルドカード (*.rs など) を有効にして実行する。ユーザーが入力したパターン用 (履歴検索)
+pub(crate) async fn run_git_glob(repo_path: &str, args: &[&str]) -> Result<String, String> {
+    run_git_inner(repo_path, args, false, false).await
+}
+
+async fn run_git_inner(repo_path: &str, args: &[&str], no_prompt: bool, literal_paths: bool) -> Result<String, String> {
     let mut cmd = Command::new("git");
     if no_prompt {
         cmd.env("GIT_TERMINAL_PROMPT", "0");
+    }
+    if literal_paths {
+        cmd.arg("--literal-pathspecs");
     }
     cmd.arg("-c")
         .arg("core.quotepath=false")
@@ -884,6 +894,50 @@ mod tests {
         assert_eq!(kinds, ["add", "add", "add", "add", "add"]);
         assert_eq!(d.hunks[0].lines[1].text, "c");
         assert_eq!(d.hunks[0].lines[0].new_line, Some(1));
+    }
+
+    fn sh(dir: &Path, args: &[&str]) -> String {
+        let o = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).to_string()
+    }
+
+    /// "[ab].md" への操作が、ワイルドカードとして一致する "a.md" / "xy.txt" に及ばないこと
+    #[test]
+    fn bracket_file_names_are_matched_literally() {
+        let dir = std::env::temp_dir().join(format!("sidegit_literal_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        sh(&dir, &["init", "-q"]);
+        sh(&dir, &["config", "user.email", "t@t"]);
+        sh(&dir, &["config", "user.name", "t"]);
+        std::fs::write(dir.join("a.md"), "1\n").unwrap();
+        std::fs::write(dir.join("[ab].md"), "1\n").unwrap();
+        sh(&dir, &["add", "."]);
+        sh(&dir, &["commit", "-qm", "init"]);
+        std::fs::write(dir.join("a.md"), "2\n").unwrap();
+        std::fs::write(dir.join("[ab].md"), "2\n").unwrap();
+        std::fs::write(dir.join("[x]y.txt"), "u\n").unwrap();
+        std::fs::write(dir.join("xy.txt"), "u\n").unwrap();
+        let repo = dir.to_str().unwrap();
+        let staged = || sh(&dir, &["diff", "--cached", "--name-only"]);
+
+        tauri::async_runtime::block_on(async {
+            let d = get_working_diff(repo, "[ab].md", false, false).await.unwrap();
+            assert_eq!((d.hunks.len(), d.additions, d.deletions), (1, 1, 1));
+
+            stage_file(repo, "[ab].md").await.unwrap();
+            assert_eq!(staged().trim(), "[ab].md");
+
+            sh(&dir, &["add", "a.md"]);
+            unstage_file(repo, "[ab].md").await.unwrap();
+            assert_eq!(staged().trim(), "a.md");
+
+            discard_file(repo, "[x]y.txt", true).await.unwrap();
+            assert!(!dir.join("[x]y.txt").exists());
+            assert!(dir.join("xy.txt").exists(), "無関係な未追跡ファイルが削除された");
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
