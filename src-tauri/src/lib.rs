@@ -1450,7 +1450,6 @@ pub fn run() {
             get_autostart,
             set_autostart,
             watch_repo,
-<<<<<<< HEAD
             ext_ctxmenu::ctx_reveal_in_explorer,
             ext_ctxmenu::ctx_open_default,
             ext_ctxmenu::ctx_add_to_gitignore,
@@ -1461,11 +1460,9 @@ pub fn run() {
             ext_ctxmenu::ctx_revert_commit,
             ext_ctxmenu::ctx_abort_op,
             ext_ctxmenu::ctx_reset_to,
-=======
             ext_history::get_file_history,
             ext_history::get_file_commit_diff,
             ext_history::get_file_blame,
->>>>>>> worktree-agent-a43929522a0c78220
         ])
         .run(tauri::generate_context!())
         .expect("error while running SideGit");
