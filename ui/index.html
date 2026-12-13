@@ -1322,7 +1322,7 @@ function applyGraphRails(box, commit) {
   [...lanes].forEach((l) => {
     const rail = document.createElement('span');
     rail.className = 'graph-rail';
-    rail.style.left = `${rowPadLeft + l * 14 + 10 - 0.9}px`;
+    rail.style.left = `${rowPadLeft + l * 14 + 10 - 1}px`;
     rail.style.background = LANE_COLORS[l % LANE_COLORS.length];
     box.appendChild(rail);
   });
@@ -1339,29 +1339,29 @@ function buildGraphSvg(commit, prev) {
   let paths = '';
   // 自分のレーンは上半分だけ (子がいるときのみ)。下半分は parentLanes 側で描く
   if (hasIncomingLine(commit, prev)) {
-    paths += `<line x1="${cx}" y1="0" x2="${cx}" y2="${cy}" stroke="${color}" stroke-width="1.8" opacity="0.55"/>`;
+    paths += `<line x1="${cx}" y1="0" x2="${cx}" y2="${cy}" stroke="${color}" stroke-width="2"/>`;
   }
   (commit.activeLanes || []).forEach((l) => {
     if (l === commit.lane) return;
     const lx = l * laneW + 10;
     const lc = LANE_COLORS[l % LANE_COLORS.length];
-    paths += `<line x1="${lx}" y1="0" x2="${lx}" y2="${h}" stroke="${lc}" stroke-width="1.8" opacity="0.55"/>`;
+    paths += `<line x1="${lx}" y1="0" x2="${lx}" y2="${h}" stroke="${lc}" stroke-width="2"/>`;
   });
 
   (commit.parentLanes || []).forEach((pl) => {
     const px = pl * laneW + 10;
     const pc = LANE_COLORS[pl % LANE_COLORS.length];
     if (pl === commit.lane) {
-      paths += `<line x1="${cx}" y1="${cy}" x2="${px}" y2="${h}" stroke="${color}" stroke-width="1.8" opacity="0.8"/>`;
+      paths += `<line x1="${cx}" y1="${cy}" x2="${px}" y2="${h}" stroke="${color}" stroke-width="2"/>`;
     } else {
-      paths += `<path d="M ${cx} ${cy} C ${cx} ${h - 4}, ${px} ${cy + 4}, ${px} ${h}" fill="none" stroke="${pc}" stroke-width="1.8" opacity="0.8"/>`;
+      paths += `<path d="M ${cx} ${cy} C ${cx} ${h - 4}, ${px} ${cy + 4}, ${px} ${h}" fill="none" stroke="${pc}" stroke-width="2"/>`;
     }
   });
 
   const isMerge = commit.parents && commit.parents.length > 1;
   const dot = isMerge
     ? `<circle cx="${cx}" cy="${cy}" r="4.2" fill="#161b22" stroke="${color}" stroke-width="2"/>`
-    : `<circle cx="${cx}" cy="${cy}" r="3.6" fill="${color}" stroke="#161b22" stroke-width="1.4"/>`;
+    : `<circle cx="${cx}" cy="${cy}" r="4" fill="${color}" stroke="#161b22" stroke-width="1.5"/>`;
 
   return `<svg class="graph-svg" width="${width}" height="${h}" viewBox="0 0 ${width} ${h}" aria-hidden="true">${paths}${dot}</svg>`;
 }
