@@ -1724,17 +1724,49 @@ async function setDocked(docked) {
   if (docked && state.isExpanded) await setExpanded(false);
   closeAllPopovers();
   state.isDocked = docked;
+  // 開くとき: ウィンドウが広がるまで中身を隠しておき、広がってからフェードインさせる
+  const opening = !docked && isTauri;
+  if (opening) {
+    finishUndockAnim();
+    document.body.classList.add('dock-opening');
+  }
   document.body.classList.toggle('is-docked', docked);
   if (docked) playDockIntro();
   if (isTauri) {
     try {
       const pref = dockSidePref();
       const edge = await invoke('set_window_docked', { docked, edge: pref === 'auto' ? null : pref });
-      document.body.classList.toggle('dock-left', edge === 'left');
+      if (docked) document.body.classList.toggle('dock-left', edge === 'left');
+      else if (opening) playUndockAnim();
     } catch (e) {
+      if (opening) finishUndockAnim();
       showError(e);
     }
   }
+}
+
+let undockAnimTimer = null;
+
+function playUndockAnim() {
+  const app = document.querySelector('.app');
+  // ウィンドウの大きさが WebView に反映されるのを 2 フレーム待つ
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (state.isDocked || !document.body.classList.contains('dock-opening')) return;
+    document.body.classList.add('dock-open-anim');
+    const onEnd = (e) => {
+      if (e.target !== app) return;
+      app.removeEventListener('animationend', onEnd);
+      finishUndockAnim();
+    };
+    app.addEventListener('animationend', onEnd);
+    undockAnimTimer = setTimeout(finishUndockAnim, 500);
+  }));
+}
+
+function finishUndockAnim() {
+  clearTimeout(undockAnimTimer);
+  undockAnimTimer = null;
+  document.body.classList.remove('dock-opening', 'dock-open-anim');
 }
 
 function dockSidePref() {
