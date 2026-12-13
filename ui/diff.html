@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>SideGit Diff</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="css/hunk.css">
 </head>
 <body class="diff-window">
   <div class="app">
@@ -164,6 +165,7 @@
     statsEl.innerHTML = `<span class="add">+${currentDiff.additions || 0}</span><span class="del">-${currentDiff.deletions || 0}</span>`;
     bodyEl.innerHTML = renderDiffBody(currentDiff, diffMode);
     bodyEl.scrollTop = 0;
+    if (window.SideGitHunkDiff) window.SideGitHunkDiff.decorate(currentDiff, diffMode, sendRequest);
   }
 
   $('btnUnified').addEventListener('click', () => {
@@ -268,5 +270,6 @@
   updateSideLabel(loadSettings().diffSide === 'right' ? 'right' : 'left');
 })();
   </script>
+  <script src="js/hunk.js"></script>
 </body>
 </html>
