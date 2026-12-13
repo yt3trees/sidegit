@@ -16,7 +16,7 @@ pub struct BranchInfo {
     pub commit_ts: i64,
 }
 
-fn parse_track(track: &str) -> (u32, u32, bool) {
+pub(crate) fn parse_track(track: &str) -> (u32, u32, bool) {
     let t = track.trim().trim_start_matches('[').trim_end_matches(']');
     if t == "gone" {
         return (0, 0, true);

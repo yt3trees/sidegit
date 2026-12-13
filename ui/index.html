@@ -236,6 +236,11 @@
         <section class="panel graph-panel">
           <div class="panel-header">
             <span class="panel-title">グラフ</span>
+            <button id="btnOpenLog" class="icon-btn small" style="margin-right: auto" type="button" title="ログ画面を開く: ブランチの履歴・比較・マージ (Ctrl+L)" aria-label="ログ画面を開く">
+              <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9.5 2.5h4v4M13.5 2.5L8.5 7.5M7 3.5H3.5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V9"/>
+              </svg>
+            </button>
             <div class="log-search-wrap">
               <input id="logSearch" class="log-search" type="text" placeholder="件名・ハッシュ / author: path: after: before:" title="検索構文: 文字列 (件名・本文・ハッシュ) / author:名前 / path:src/foo / after:2026-01-01 / before:2026-06-30 / branch:名前" autocomplete="off" spellcheck="false">
               <button id="btnLogSearch" class="icon-btn small" type="button" title="履歴を検索">
@@ -2224,6 +2229,25 @@ function showShortcuts() {
 }
 
 // ---------------------------------------------------------------------------
+// Log window (ブランチの履歴・比較・マージ)。compare を渡すと現在のブランチとの比較で開く
+// ---------------------------------------------------------------------------
+async function openLogWindow(compare = null) {
+  if (!isTauri) {
+    window.open(`log.html${compare ? `?compare=${encodeURIComponent(compare)}` : ''}`, 'sidegit-log');
+    return;
+  }
+  if (!state.currentRepo) {
+    showToast('先にリポジトリを選んでください');
+    return;
+  }
+  try {
+    await invoke('show_log_window', { repoPath: state.currentRepo, compare });
+  } catch (err) {
+    showError(err, 'ログ画面を開けませんでした');
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Command palette
 // ---------------------------------------------------------------------------
 const palette = { items: [], filtered: [], index: 0 };
@@ -2238,6 +2262,7 @@ function paletteCommands() {
     { label: 'すべてのステージを解除', hint: 'コマンド', run: unstageAll },
     { label: '変更をスタッシュに退避...', hint: 'コマンド', run: () => window.SideGit.openStashForm && window.SideGit.openStashForm() },
     { label: 'Diff パネルを開閉', hint: 'コマンド', run: () => $('btnToggleDiff').click() },
+    { label: 'ログ画面を開く (ブランチの履歴・比較・マージ)', hint: 'Ctrl+L', run: () => openLogWindow() },
     { label: '画面端に隠す', hint: 'コマンド', run: () => setDocked(true) },
     { label: 'リポジトリを追加', hint: 'コマンド', run: handleOpenRepo },
     { label: 'Windows 起動時に自動起動を切り替え', hint: state.autoStart ? '現在: ON' : '現在: OFF', run: toggleAutoStart },
@@ -2623,6 +2648,8 @@ function bindEvents() {
 
   bindSplitter();
 
+  $('btnOpenLog').addEventListener('click', () => openLogWindow());
+
   // Global shortcuts
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
@@ -2645,6 +2672,9 @@ function bindEvents() {
       e.preventDefault();
       if (isPaletteOpen()) closePalette();
       else openPalette();
+    } else if ((e.ctrlKey || e.metaKey) && (e.key === 'l' || e.key === 'L')) {
+      e.preventDefault();
+      openLogWindow();
     } else if (e.key === 'F5') {
       e.preventDefault();
       refreshAll();
@@ -2728,6 +2758,7 @@ window.SideGit = Object.assign(window.SideGit || {}, {
   refreshAll, renderAll, selectRepo, enterAmendMode, toggleCommitFiles,
   handleCheckoutBranch, handleCreateBranch, closeBranchPopover, renderGraph, showDiff,
   markSelection, hasRepo, updateCommitState, undoLastCommit, openWorkingDiff, setExpanded,
+  openLogWindow,
 });
 
 init();

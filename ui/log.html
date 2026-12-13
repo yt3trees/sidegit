@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SideGit ログ</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="css/log-view.css">
+</head>
+<body class="log-window">
+  <div class="lv-app">
+    <header class="lv-toolbar">
+      <div class="lv-title">
+        <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+          <circle cx="5" cy="3.5" r="1.6"/><circle cx="5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5" r="1.6"/>
+          <path d="M5 5.2v5.6M11.5 6.7c0 2.5-6.5 1.6-6.5 4.2"/>
+        </svg>
+        <span id="lvRepoName" class="lv-repo">リポジトリ未選択</span>
+        <span id="lvHeadName" class="lv-head"></span>
+      </div>
+      <div class="lv-seg" role="tablist" aria-label="表示モード">
+        <button id="lvModeHistory" class="on" type="button" role="tab" aria-selected="true">履歴</button>
+        <button id="lvModeCompare" type="button" role="tab" aria-selected="false">比較</button>
+      </div>
+      <div class="lv-spacer"></div>
+      <input id="lvSearch" class="lv-input" type="search" placeholder="件名・ハッシュで絞り込み (Ctrl+F)" autocomplete="off" spellcheck="false">
+      <select id="lvAuthor" class="lv-input" title="作者で絞り込み"><option value="">作者: すべて</option></select>
+      <button id="lvFetch" class="lv-btn" type="button" title="git fetch (リモートの最新状態を取得)">Fetch</button>
+      <button id="lvReload" class="lv-btn icon" type="button" title="再読み込み (F5)" aria-label="再読み込み">
+        <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 8a5.2 5.2 0 1 1-1.3-3.4"/><path d="M13.2 2.8v2.7h-2.7"/></svg>
+      </button>
+    </header>
+
+    <div class="lv-main">
+      <aside id="lvSide" class="lv-side" aria-label="ブランチ一覧"></aside>
+
+      <section id="lvHistory" class="lv-history">
+        <div class="lv-table">
+          <div class="lv-thead"><div>グラフ</div><div>説明</div><div>日付</div><div>作者</div><div>コミット</div></div>
+          <div id="lvBody" class="lv-tbody" tabindex="0"><div id="lvRows" class="lv-rows"></div></div>
+        </div>
+        <div id="lvSplitter" class="lv-splitter" role="separator" aria-orientation="horizontal" title="ドラッグで高さを変更"></div>
+        <div id="lvDetail" class="lv-detail"></div>
+      </section>
+
+      <section id="lvCompare" class="lv-compare" hidden></section>
+
+      <section id="lvDiff" class="lv-diff" hidden>
+        <div class="lv-diff-head">
+          <span id="lvDiffTitle" class="lv-diff-title"></span>
+          <span id="lvDiffStats" class="diff-stats"></span>
+          <div class="lv-spacer"></div>
+          <button id="lvPrevHunk" class="lv-btn icon" type="button" title="前の変更箇所 (P)" aria-label="前の変更箇所">↑</button>
+          <button id="lvNextHunk" class="lv-btn icon" type="button" title="次の変更箇所 (N)" aria-label="次の変更箇所">↓</button>
+          <div class="lv-seg small">
+            <button id="lvUnified" type="button">Unified</button>
+            <button id="lvSplit" type="button">Split</button>
+          </div>
+          <button id="lvDiffClose" class="lv-btn" type="button" title="閉じる (Esc)">閉じる</button>
+        </div>
+        <div id="lvDiffBody" class="diff-body" tabindex="0"></div>
+      </section>
+    </div>
+  </div>
+
+  <script src="diff-render.js"></script>
+  <script src="js/log-demo.js"></script>
+  <script src="js/log-view.js"></script>
+</body>
+</html>

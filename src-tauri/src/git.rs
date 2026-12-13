@@ -139,6 +139,31 @@ pub(crate) async fn run_git_glob(repo_path: &str, args: &[&str]) -> Result<Strin
     run_git_inner(repo_path, args, false, false).await
 }
 
+/// 終了コードで結果を分けたい git コマンド用 (merge-tree など、失敗時も標準出力に意味がある)。
+/// 戻り値は (成功したか, 終了コード, 標準出力, 標準エラー)
+pub(crate) async fn run_git_output(repo_path: &str, args: &[&str]) -> Result<(bool, i32, String, String), String> {
+    let mut cmd = Command::new("git");
+    cmd.kill_on_drop(true);
+    cmd.arg("-c")
+        .arg("core.quotepath=false")
+        .arg("-c")
+        .arg("color.ui=false")
+        .args(args)
+        .current_dir(repo_path);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let output = cmd
+        .output()
+        .await
+        .map_err(|e| format!("git コマンドの実行に失敗しました: {e}"))?;
+    Ok((
+        output.status.success(),
+        output.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&output.stdout).to_string(),
+        String::from_utf8_lossy(&output.stderr).trim().to_string(),
+    ))
+}
+
 async fn run_git_inner(repo_path: &str, args: &[&str], no_prompt: bool, literal_paths: bool) -> Result<String, String> {
     let mut cmd = Command::new("git");
     if no_prompt {

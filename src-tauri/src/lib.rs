@@ -6,6 +6,7 @@ mod ext_ctxmenu;
 mod ext_history;
 mod ext_search;
 mod ext_dashboard;
+mod ext_logview;
 
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::HashMap;
@@ -26,6 +27,8 @@ mod win_native {
     // COLORREF is 0x00BBGGRR
     const BORDER_DARK_COLORREF: u32 = 0x003D_3630;  // #30363d
     const CAPTION_DARK_COLORREF: u32 = 0x0022_1B16; // #161b22
+    const DWMWA_TEXT_COLOR: u32 = 36;
+    const CAPTION_TEXT_COLORREF: u32 = 0x00F3_EDE6; // #e6edf3
     const SWP_NOZORDER: u32 = 0x0004;
     const SWP_NOACTIVATE: u32 = 0x0010;
     const ERROR_ALREADY_EXISTS: u32 = 183;
@@ -328,7 +331,15 @@ mod win_native {
     pub fn disable_accent_border(hwnd: *mut c_void) {
         let border = BORDER_DARK_COLORREF;
         let caption = CAPTION_DARK_COLORREF;
+        let text = CAPTION_TEXT_COLORREF;
         unsafe {
+            // タイトルバー付きのウィンドウ (ログ画面) でも、アクセントカラーではなくアプリの配色にする
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TEXT_COLOR,
+                &text as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_BORDER_COLOR,
@@ -828,6 +839,34 @@ fn toggle_diff_window(app: AppHandle, side: Option<String>) -> Result<bool, Stri
         diff_win.show().map_err(|e| e.to_string())?;
         Ok(true)
     }
+}
+
+/// ログ画面 (ブランチ履歴・比較・マージ) を開く。repo_path / compare はログ画面へ渡して、
+/// 表示するリポジトリと比較するブランチを切り替えさせる
+#[tauri::command]
+fn show_log_window(app: AppHandle, repo_path: Option<String>, compare: Option<String>) -> Result<(), String> {
+    let win = app
+        .get_webview_window("log")
+        .ok_or_else(|| "log window not found".to_string())?;
+    let _ = app.emit_to(
+        "log",
+        "log-open",
+        serde_json::json!({ "repoPath": repo_path, "compare": compare }),
+    );
+    let _ = win.unminimize();
+    win.show().map_err(|e| e.to_string())?;
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+fn hide_log_window(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("log") {
+        win.hide().map_err(|e| e.to_string())?;
+    }
+    // 隠れている間は読み込みを止めさせる (隠れた WebView でも document.hidden にならないことがあるため明示する)
+    let _ = app.emit_to("log", "log-hidden", ());
+    Ok(())
 }
 
 /// ドック中は枠線・影・角丸を消して、透過したふくらみだけを見せる
@@ -1361,7 +1400,7 @@ pub fn run() {
                     }
                 });
 
-                for label in ["main", "diff"] {
+                for label in ["main", "diff", "log"] {
                     if let Some(win) = app.get_webview_window(label) {
                         if let Ok(hwnd) = win.hwnd() {
                             win_native::disable_accent_border(hwnd.0);
@@ -1504,6 +1543,15 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // ログ画面は閉じても破棄せず隠す (次に開くとき読み込み直さずに済む)
+            if window.label() == "log" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    let _ = window.app_handle().emit_to("log", "log-hidden", ());
+                }
+                return;
+            }
             if window.label() != "main" {
                 return;
             }
@@ -1660,6 +1708,17 @@ pub fn run() {
             ext_history::get_file_history,
             ext_history::get_file_commit_diff,
             ext_history::get_file_blame,
+            show_log_window,
+            hide_log_window,
+            ext_logview::lv_list_refs,
+            ext_logview::lv_get_log,
+            ext_logview::lv_compare,
+            ext_logview::lv_compare_file_diff,
+            ext_logview::lv_merge,
+            ext_logview::lv_merge_abort,
+            ext_logview::lv_rebase,
+            ext_logview::lv_rebase_abort,
+            ext_logview::lv_push_branch,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SideGit");

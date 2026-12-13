@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capabilities for Twig main window",
-  "windows": ["main", "diff"],
+  "windows": ["main", "diff", "log"],
   "permissions": [
     "core:default",
     "core:event:default",

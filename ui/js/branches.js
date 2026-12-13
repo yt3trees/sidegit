@@ -172,6 +172,7 @@
     const items = [
       { label: 'チェックアウト', action: () => checkout(b), disabled: b.isCurrent },
       { label: '現在のブランチにマージ', action: () => merge(b), disabled: b.isCurrent },
+      { label: 'ログ画面で比較してマージ…', action: () => G.openLogWindow(b.name), disabled: b.isCurrent },
       { label: 'このブランチから新規ブランチ作成', action: () => createFrom(b) },
       { separator: true },
     ];

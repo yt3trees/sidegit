@@ -40,6 +40,21 @@
         "alwaysOnTop": true,
         "transparent": false,
         "backgroundColor": "#0d1117"
+      },
+      {
+        "label": "log",
+        "title": "SideGit ログ",
+        "url": "log.html",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 720,
+        "minHeight": 420,
+        "center": true,
+        "visible": false,
+        "resizable": true,
+        "decorations": true,
+        "theme": "Dark",
+        "backgroundColor": "#0d1117"
       }
     ],
     "security": {
