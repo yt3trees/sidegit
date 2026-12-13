@@ -1318,14 +1318,16 @@ function applyGraphRails(box, commit) {
   (commit.activeLanes || []).forEach((l) => { if (l !== commit.lane) lanes.add(l); });
   const rowPadLeft = 2; // .commit-row の padding-left
   box.classList.add('with-rails');
-  box.style.paddingLeft = `${rowPadLeft + graphWidth(commit) + 6}px`;
-  [...lanes].forEach((l) => {
-    const rail = document.createElement('span');
-    rail.className = 'graph-rail';
-    rail.style.left = `${rowPadLeft + l * 14 + 10 - 1}px`;
-    rail.style.background = LANE_COLORS[l % LANE_COLORS.length];
-    box.appendChild(rail);
-  });
+  const width = graphWidth(commit);
+  box.style.paddingLeft = `${rowPadLeft + width + 6}px`;
+  if (!lanes.size) return;
+  // 行の SVG と同じ描き方にしないと、表示倍率が端数のとき画素への丸めが変わって線がずれる
+  const lines = [...lanes].map((l) => {
+    const x = l * 14 + 10;
+    return `<line x1="${x}" y1="0" x2="${x}" y2="100%" stroke="${LANE_COLORS[l % LANE_COLORS.length]}" stroke-width="2"/>`;
+  }).join('');
+  box.insertAdjacentHTML('beforeend',
+    `<svg class="graph-rails" width="${width}" height="100%" style="left:${rowPadLeft}px" aria-hidden="true">${lines}</svg>`);
 }
 
 function buildGraphSvg(commit, prev) {

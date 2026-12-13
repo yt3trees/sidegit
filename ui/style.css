@@ -1475,11 +1475,11 @@ body.is-mini .sidebar {
   border-left: none;
 }
 
-.graph-rail {
+.graph-rails {
   position: absolute;
   top: 0;
-  bottom: 0;
-  width: 2px;
+  display: block;
+  overflow: visible;
   pointer-events: none;
 }
 
