@@ -1663,6 +1663,7 @@ async function handleDiffRequest(req) {
       break;
     }
     default:
+      if (window.SideGitHunk) await window.SideGitHunk.handle(req);
       break;
   }
 }
@@ -2602,7 +2603,7 @@ window.SideGit = Object.assign(window.SideGit || {}, {
   showToast, showError, askChoice, copyText, runBusy, setBusy, basename, relTime,
   refreshAll, renderAll, selectRepo, enterAmendMode, toggleCommitFiles,
   handleCheckoutBranch, handleCreateBranch, closeBranchPopover, renderGraph, showDiff,
-  markSelection, hasRepo, updateCommitState, undoLastCommit,
+  markSelection, hasRepo, updateCommitState, undoLastCommit, openWorkingDiff, setExpanded,
 });
 
 init();

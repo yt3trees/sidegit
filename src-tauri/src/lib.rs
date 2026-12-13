@@ -1397,6 +1397,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            ext_hunk::hunk_apply,
             get_repo_status,
             ext_search::search_commits,
             stage_file,
