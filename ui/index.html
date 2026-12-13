@@ -2605,6 +2605,7 @@ function bindEvents() {
       else if (state.branchMenuOpen) { closeBranchPopover(); $('btnBranchPicker').focus(); }
       else if ($('toast').classList.contains('show') && $('toast').classList.contains('error')) hideToast();
       else if (state.isExpanded) setExpanded(false);
+      else if (!state.isDocked && !(e.target && /^(INPUT|TEXTAREA)$/.test(e.target.tagName))) setDocked(true);
       return;
     }
     if (isModalOpen()) return;
