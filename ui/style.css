@@ -368,7 +368,8 @@ body.is-docked .dock-handle {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 8px;
+  /* 右端の「画面端に隠す」ボタンを窓の角に寄せ、マウスを右へ振るだけで当たるようにする */
+  padding: 0 3px 0 8px;
   gap: 6px;
   flex-shrink: 0;
 }
@@ -558,6 +559,26 @@ body.is-docked .dock-handle {
 .icon-btn:hover {
   background: #21262d;
   color: var(--text);
+}
+
+/* 画面端に隠すボタンは一番よく押すので、ほかより大きく、常に枠を見せて狙いやすくする */
+.icon-btn.dock-btn {
+  width: 40px;
+  height: 30px;
+  border-color: var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+}
+
+.icon-btn.dock-btn .codicon {
+  width: 16px;
+  height: 16px;
+}
+
+.icon-btn.dock-btn:hover {
+  background: rgba(88, 166, 255, 0.15);
+  border-color: rgba(88, 166, 255, 0.45);
+  color: var(--blue);
 }
 
 .icon-btn.active {

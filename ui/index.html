@@ -97,12 +97,6 @@
             <path d="M6.5 2.5v11"/>
           </svg>
         </button>
-        <button id="btnDock" class="icon-btn" type="button" title="画面端にタブとして隠す">
-          <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4.5 4L8.5 8l-4 4"/>
-            <path d="M11.8 3.2v9.6"/>
-          </svg>
-        </button>
         <div class="menu-wrap">
           <button id="btnMenu" class="icon-btn" type="button" title="メニュー" aria-haspopup="true">
             <svg class="codicon" viewBox="0 0 16 16" fill="currentColor">
@@ -135,14 +129,18 @@
               <span class="menu-check"></span><span>キーボードショートカット</span>
             </button>
             <div class="menu-sep"></div>
+            <button class="menu-item" type="button" role="menuitem" id="menuHide">
+              <span class="menu-check"></span><span>トレイに格納</span>
+            </button>
             <button class="menu-item danger" type="button" role="menuitem" id="menuQuit">
               <span class="menu-check"></span><span>SideGit を終了</span>
             </button>
           </div>
         </div>
-        <button id="btnHide" class="icon-btn" type="button" title="トレイに格納 (終了は … メニューから)">
-          <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
-            <path d="M4 4l8 8M12 4l-8 8"/>
+        <button id="btnDock" class="icon-btn dock-btn" type="button" title="画面端にタブとして隠す">
+          <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4.5 4L8.5 8l-4 4"/>
+            <path d="M11.8 3.2v9.6"/>
           </svg>
         </button>
       </div>
@@ -2486,7 +2484,8 @@ function bindEvents() {
 
   $('btnDock').addEventListener('click', () => setDocked(true));
   $('dockHandle').addEventListener('click', () => setDocked(false));
-  $('btnHide').addEventListener('click', () => {
+  $('menuHide').addEventListener('click', () => {
+    closeMenu();
     if (isTauri) invoke('hide_window');
     else showToast('アプリではトレイに格納されます (トレイアイコンのクリックで再表示)');
   });
