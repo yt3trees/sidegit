@@ -1,1 +1,32 @@
-/* Feature: history */
+/* Feature: history / blame (loaded by index.html and diff.html) */
+.diff-body.hv-host { padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+.hv-header { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--surface); flex: none; font-size: 12px; }
+.hv-kind { color: var(--blue); font-weight: 600; }
+.hv-path { font-family: var(--font-mono); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.hv-rev { font-family: var(--font-mono); color: var(--amber); }
+.hv-spacer { flex: 1; }
+.hv-btn { flex: none; }
+.hv-list, .hv-blame { flex: 1; overflow: auto; min-height: 0; }
+.hv-empty { padding: 24px; color: var(--text-dim); text-align: center; font-size: 12px; }
+.hv-entry { display: grid; grid-template-columns: 64px 1fr 120px 76px; gap: 10px; align-items: center; padding: 5px 12px; border-bottom: 1px solid var(--border-subtle); cursor: pointer; font-size: 12px; }
+.hv-entry:hover { background: var(--surface-hover); }
+.hv-hash { font-family: var(--font-mono); color: var(--amber); }
+.hv-subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hv-rename { margin-left: 8px; color: var(--purple); font-family: var(--font-mono); font-size: 11px; }
+.hv-author { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hv-date { color: var(--text-dim); text-align: right; white-space: nowrap; }
+.hv-more { padding: 10px; text-align: center; }
+.bl-table { min-width: max-content; font-family: var(--font-mono); font-size: 12px; line-height: 18px; }
+.bl-row { display: flex; align-items: stretch; }
+.bl-row.bl-first { border-top: 1px solid var(--border-subtle); }
+.bl-row:hover .bl-code { background: var(--surface-hover); }
+.bl-gutter { position: sticky; left: 0; z-index: 1; flex: none; width: 270px; display: flex; gap: 8px; align-items: center; padding: 0 8px; overflow: hidden; white-space: nowrap; cursor: pointer; color: var(--text-muted); }
+.bl-unc .bl-gutter { cursor: default; }
+.bl-hash { color: var(--amber); width: 56px; flex: none; }
+.bl-author { width: 100px; flex: none; overflow: hidden; text-overflow: ellipsis; }
+.bl-date { flex: 1; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; }
+.bl-prev { display: none; flex: none; width: 18px; height: 16px; padding: 0; overflow: hidden; font-size: 0; line-height: 0; border: 1px solid var(--border); border-radius: 3px; background: var(--bg); color: var(--text); cursor: pointer; }
+.bl-prev::before { content: '↰'; font-size: 11px; line-height: 14px; }
+.bl-row:hover .bl-prev { display: inline-block; }
+.bl-num { flex: none; width: 46px; text-align: right; padding: 0 8px; color: var(--text-dim); background: var(--bg); user-select: none; }
+.bl-code { flex: 1; padding: 0 10px; white-space: pre; }

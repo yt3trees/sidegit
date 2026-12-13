@@ -1561,6 +1561,7 @@ async function openCommitFileDiff(commit, file) {
 
 async function handleDiffRequest(req) {
   if (!req || !req.action) return;
+  if (/^(hist|blame)-/.test(req.action)) { if (window.SideGit.historyRequest) await window.SideGit.historyRequest(req); return; }
   const key = state.selectedDiffKey || '';
   const path = key.startsWith('work:') ? key.slice(7) : null;
   const findChange = () => (state.status ? state.status.changes.find((c) => c.path === path) : null);
@@ -2060,7 +2061,8 @@ function paletteCommands() {
   ];
   const repos = state.repos.map((p) => ({ label: basename(p), hint: p === state.currentRepo ? 'リポジトリ (現在)' : 'リポジトリ', detail: p, run: () => selectRepo(p) }));
   const branches = state.branches.map((b) => ({ label: b.name, hint: b.isCurrent ? 'ブランチ (現在)' : (b.isRemote ? 'リモートブランチ' : 'ブランチ'), run: () => handleCheckoutBranch(b) }));
-  return [...repos, ...branches, ...cmds];
+  const ext = window.SideGit && window.SideGit.historyPaletteCommands ? window.SideGit.historyPaletteCommands() : [];
+  return [...repos, ...branches, ...ext, ...cmds];
 }
 
 async function openPalette() {
@@ -2527,7 +2529,7 @@ async function init() {
 window.SideGit = Object.assign(window.SideGit || {}, {
   invoke, isTauri, listen, state, $, escapeHtml, loadSettings, saveSettings,
   showToast, showError, askChoice, copyText, runBusy, setBusy, basename, relTime,
-  refreshAll, renderAll, selectRepo,
+  refreshAll, renderAll, selectRepo, showDiff,
 });
 
 init();

@@ -1430,6 +1430,9 @@ pub fn run() {
             get_autostart,
             set_autostart,
             watch_repo,
+            ext_history::get_file_history,
+            ext_history::get_file_commit_diff,
+            ext_history::get_file_blame,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SideGit");

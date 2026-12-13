@@ -560,7 +560,7 @@ pub async fn get_commit_files(repo_path: &str, hash: &str) -> Result<Vec<CommitF
     Ok(files)
 }
 
-fn parse_unified_diff(title: String, raw_diff: &str) -> DiffResult {
+pub(crate) fn parse_unified_diff(title: String, raw_diff: &str) -> DiffResult {
     let mut additions = 0u32;
     let mut deletions = 0u32;
     let mut is_binary = false;
