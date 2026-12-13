@@ -240,7 +240,7 @@
           <div class="panel-header">
             <span class="panel-title">グラフ</span>
             <div class="log-search-wrap">
-              <input id="logSearch" class="log-search" type="text" placeholder="件名・ハッシュ・作成者で絞り込み" autocomplete="off" spellcheck="false">
+              <input id="logSearch" class="log-search" type="text" placeholder="件名・ハッシュ / author: path: after: before:" title="検索構文: 文字列 (件名・本文・ハッシュ) / author:名前 / path:src/foo / after:2026-01-01 / before:2026-06-30 / branch:名前" autocomplete="off" spellcheck="false">
               <button id="btnLogSearch" class="icon-btn small" type="button" title="履歴を検索">
                 <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
                   <circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2L13.5 13.5"/>
@@ -435,6 +435,12 @@ async function demoInvoke(cmd, args = {}) {
       return JSON.parse(JSON.stringify(s));
     case 'get_commit_log':
       return DEMO.commits.slice(0, args.limit || LOG_PAGE);
+    case 'search_commits': {
+      const t = (args.text || '').toLowerCase();
+      const a = (args.author || '').toLowerCase();
+      const hits = DEMO.commits.filter((c) => c.subject.toLowerCase().includes(t) && (c.author || '').toLowerCase().includes(a));
+      return { hits: hits.map((c) => ({ ...c, date: '' })), hasMore: false };
+    }
     case 'get_commit_files':
       return DEMO.commitFiles[args.hash] || [];
     case 'get_commit_detail': {
@@ -1269,6 +1275,9 @@ function buildGraphSvg(commit) {
 function filteredCommits() {
   const q = state.logFilter.trim().toLowerCase();
   if (!q) return state.commits;
+  const hook = window.SideGit && window.SideGit.searchHook;
+  const hooked = hook && hook.filter(state.commits);
+  if (hooked) return hooked;
   return state.commits.filter((c) =>
     c.subject.toLowerCase().includes(q) ||
     c.hash.toLowerCase().startsWith(q) ||
@@ -1336,7 +1345,7 @@ function renderGraph() {
 
     row.innerHTML = `
       ${filtering ? '' : buildGraphSvg(c)}
-      <span class="commit-subject">${escapeHtml(c.subject)}</span>
+      <span class="commit-subject">${filtering && window.SideGit && window.SideGit.searchHook ? window.SideGit.searchHook.highlight(c.subject) : escapeHtml(c.subject)}</span>
       ${refsHtml}
       <span class="commit-date">${escapeHtml(relTime(c.timestamp) || '')}</span>
     `;
@@ -1406,6 +1415,7 @@ function renderGraph() {
     const el = container.querySelector(`[data-key="${CSS.escape(focusedKey)}"]`);
     if (el) el.focus();
   }
+  if (window.SideGit && window.SideGit.searchHook) window.SideGit.searchHook.afterRender(container);
 }
 
 async function toggleCommitFiles(commit) {
@@ -2538,9 +2548,8 @@ async function init() {
 window.SideGit = Object.assign(window.SideGit || {}, {
   invoke, isTauri, listen, state, $, escapeHtml, loadSettings, saveSettings,
   showToast, showError, askChoice, copyText, runBusy, setBusy, basename, relTime,
-  refreshAll, renderAll, selectRepo,
-  enterAmendMode, toggleCommitFiles,
-  handleCheckoutBranch, handleCreateBranch, closeBranchPopover,
+  refreshAll, renderAll, selectRepo, enterAmendMode, toggleCommitFiles,
+  handleCheckoutBranch, handleCreateBranch, closeBranchPopover, renderGraph,
 });
 
 init();
