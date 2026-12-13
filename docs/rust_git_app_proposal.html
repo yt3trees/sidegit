@@ -1,0 +1,1982 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Twig — 超軽量 Rust 製 Git クライアント構想インフォグラフィック</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --bg-elevated: #161b22;
+    --card: #161b22;
+    --card-hover: #1c2128;
+    --border: #30363d;
+    --border-strong: #484f58;
+    --text: #e6edf3;
+    --text-muted: #8b949e;
+    --text-dim: #6e7681;
+    --rust: #f0883e;
+    --rust-soft: rgba(240, 136, 62, 0.12);
+    --emerald: #3fb950;
+    --emerald-soft: rgba(63, 185, 80, 0.12);
+    --blue: #58a6ff;
+    --blue-soft: rgba(88, 166, 255, 0.12);
+    --purple: #a371f7;
+    --purple-soft: rgba(163, 113, 247, 0.12);
+    --amber: #d29922;
+    --rose: #f85149;
+    --rose-soft: rgba(248, 81, 73, 0.12);
+    --radius: 12px;
+    --radius-sm: 8px;
+    --font-sans: 'Segoe WPC', 'Segoe UI', 'Yu Gothic UI', 'Meiryo', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: Consolas, 'Cascadia Code', 'Courier New', monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+    overflow-x: hidden;
+    background-image:
+      radial-gradient(ellipse 75% 40% at 50% -10%, rgba(56, 139, 253, 0.08), transparent 60%);
+  }
+
+  .container {
+    max-width: 1220px;
+    margin: 0 auto;
+    padding: 40px 24px 96px;
+  }
+
+  /* Top Nav */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 10px 18px;
+    border-radius: 12px;
+    background: rgba(22, 27, 34, 0.88);
+    border: 1px solid var(--border);
+    backdrop-filter: blur(12px);
+    position: sticky;
+    top: 16px;
+    z-index: 50;
+    margin-bottom: 44px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 600;
+    font-size: 14px;
+  }
+
+  .brand-mark {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    background: #238636;
+    display: grid;
+    place-items: center;
+  }
+
+  .nav-links {
+    display: flex;
+    gap: 20px;
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+
+  .nav-links a {
+    color: inherit;
+    text-decoration: none;
+    transition: color 0.18s;
+  }
+
+  .nav-links a:hover {
+    color: var(--text);
+  }
+
+  .pill-tag {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: #21262d;
+    color: var(--text-muted);
+  }
+
+  /* Hero */
+  .hero {
+    text-align: center;
+    max-width: 840px;
+    margin: 0 auto 52px;
+  }
+
+  .hero-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 13px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-muted);
+    background: var(--card);
+    border: 1px solid var(--border);
+    margin-bottom: 20px;
+  }
+
+  .hero-badge .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--emerald);
+  }
+
+  h1 {
+    font-size: clamp(28px, 4.4vw, 46px);
+    font-weight: 700;
+    line-height: 1.24;
+    letter-spacing: -0.02em;
+    margin-bottom: 16px;
+    color: var(--text);
+  }
+
+  .hero h1 span.accent {
+    color: var(--blue);
+  }
+
+  .hero-sub {
+    font-size: 16px;
+    color: var(--text-muted);
+    max-width: 680px;
+    margin: 0 auto 32px;
+  }
+
+  .hero-stats {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 14px;
+    margin-top: 28px;
+  }
+
+  .stat-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 18px 16px;
+    text-align: left;
+    backdrop-filter: blur(10px);
+  }
+
+  .stat-value {
+    font-family: var(--font-mono);
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    margin-bottom: 4px;
+  }
+
+  .stat-label {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  /* Section Headings */
+  .section {
+    margin-bottom: 68px;
+  }
+
+  .section-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 24px;
+    flex-wrap: wrap;
+  }
+
+  .section-kicker {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--blue);
+    margin-bottom: 6px;
+  }
+
+  .section-title {
+    font-size: clamp(22px, 2.8vw, 30px);
+    font-weight: 700;
+    letter-spacing: -0.025em;
+  }
+
+  .section-desc {
+    font-size: 14px;
+    color: var(--text-muted);
+    max-width: 480px;
+  }
+
+  /* Bento Scope Grid */
+  .bento-2 {
+    display: grid;
+    grid-template-columns: 1.45fr 1fr;
+    gap: 18px;
+  }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 24px;
+    backdrop-filter: blur(12px);
+    transition: border-color 0.2s, transform 0.2s, background 0.2s;
+  }
+
+  .card:hover {
+    border-color: var(--border-strong);
+  }
+
+  .card-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 18px;
+  }
+
+  .card-title {
+    font-size: 16px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .badge {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 999px;
+  }
+
+  .badge-emerald { background: var(--emerald-soft); color: #3fb950; border: 1px solid rgba(63, 185, 80, 0.3); }
+  .badge-rose { background: var(--rose-soft); color: #f85149; border: 1px solid rgba(248, 81, 73, 0.3); }
+  .badge-blue { background: var(--blue-soft); color: #58a6ff; border: 1px solid rgba(88, 166, 255, 0.3); }
+  .badge-purple { background: var(--purple-soft); color: #bc8cff; border: 1px solid rgba(163, 113, 247, 0.3); }
+  .badge-rust { background: var(--rust-soft); color: #f0883e; border: 1px solid rgba(240, 136, 62, 0.3); }
+
+  .feature-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px;
+  }
+
+  .feature-item {
+    background: #0d1117;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 13px 14px;
+  }
+
+  .feature-item-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    font-size: 14px;
+    margin-bottom: 4px;
+  }
+
+  .feature-item p {
+    font-size: 12.5px;
+    color: var(--text-muted);
+    line-height: 1.55;
+  }
+
+  .non-goal-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .non-goal-list li {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 13px;
+    border-radius: 8px;
+    background: #0d1117;
+    border: 1px solid var(--border);
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+
+  .non-goal-list li span.x {
+    color: var(--rose);
+    font-family: var(--font-mono);
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+
+  /* Interactive App Mockup */
+  .mockup-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+    flex-wrap: wrap;
+  }
+
+  .mockup-stage {
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    padding: 22px;
+    border-radius: 14px;
+    background: #010409;
+    border: 1px dashed var(--border);
+    min-height: 600px;
+    position: relative;
+  }
+
+  .stage-hint {
+    position: absolute;
+    bottom: 10px;
+    right: 16px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+
+  .app-shell {
+    background: #0d1117;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+    width: 100%;
+    transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s;
+  }
+
+  .app-shell.is-mini {
+    width: 368px;
+    max-width: 100%;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
+  }
+
+  .app-shell.is-pinned {
+    border-color: rgba(88, 166, 255, 0.45);
+  }
+
+  .app-shell.is-mini .app-body {
+    grid-template-columns: 1fr;
+  }
+
+  .app-shell.is-mini .app-sidebar {
+    border-right: none;
+  }
+
+  .app-shell.is-mini .app-diff {
+    display: none;
+  }
+
+  .app-shell.is-mini .repo-chip.hide-in-mini {
+    display: none;
+  }
+
+  .pin-btn.active {
+    background: var(--blue-soft);
+    border-color: rgba(88, 166, 255, 0.45);
+    color: var(--blue);
+  }
+
+  .mini-callout-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 12px;
+    margin-top: 16px;
+  }
+
+  .mini-callout {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px;
+  }
+
+  .mini-callout-title {
+    font-size: 13px;
+    font-weight: 700;
+    margin-bottom: 4px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .mini-callout p {
+    font-size: 12px;
+    color: var(--text-muted);
+    line-height: 1.5;
+  }
+
+  .app-titlebar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 14px;
+    background: #161b22;
+    border-bottom: 1px solid var(--border);
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .window-dots {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .window-dots i {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+
+  .repo-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: #dbe4f0;
+  }
+
+  .repo-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .sync-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .btn-mini {
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: #21262d;
+    color: var(--text);
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .btn-mini:hover {
+    background: #30363d;
+    border-color: var(--border-strong);
+  }
+
+  .btn-mini.primary {
+    background: #238636;
+    border-color: rgba(240, 246, 252, 0.1);
+    color: #fff;
+  }
+
+  .btn-mini.primary:hover {
+    background: #2ea043;
+  }
+
+  .btn-mini.push {
+    background: #21262d;
+    border-color: rgba(88, 166, 255, 0.4);
+    color: var(--blue);
+  }
+
+  .btn-mini.push:hover {
+    background: rgba(88, 166, 255, 0.15);
+  }
+
+  .app-body {
+    display: grid;
+    grid-template-columns: 350px 1fr;
+    min-height: 540px;
+  }
+
+  .app-sidebar {
+    border-right: 1px solid var(--border);
+    background: #161b22;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .pane-section {
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .pane-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-bottom: 10px;
+  }
+
+  .count-pill {
+    background: #30363d;
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: 999px;
+  }
+
+  .commit-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .commit-input {
+    width: 100%;
+    background: #0d1117;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 7px 10px;
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 12.5px;
+    outline: none;
+  }
+
+  .commit-input:focus {
+    border-color: var(--blue);
+  }
+
+  .commit-btn {
+    width: 100%;
+    background: #238636;
+    color: #ffffff;
+    border: 1px solid rgba(240, 246, 252, 0.1);
+    border-radius: 6px;
+    padding: 7px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    transition: background 0.15s;
+  }
+
+  .commit-btn:hover {
+    background: #2ea043;
+  }
+
+  .file-list {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .file-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    cursor: pointer;
+    font-size: 12.5px;
+    transition: background 0.14s;
+  }
+
+  .file-row:hover {
+    background: rgba(255, 255, 255, 0.05);
+  }
+
+  .file-row.active {
+    background: rgba(59, 130, 246, 0.16);
+    box-shadow: inset 2px 0 0 var(--blue);
+  }
+
+  .file-check {
+    width: 15px;
+    height: 15px;
+    border-radius: 4px;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    display: grid;
+    place-items: center;
+    font-size: 10px;
+    flex-shrink: 0;
+    background: rgba(255, 255, 255, 0.03);
+    color: transparent;
+  }
+
+  .file-row.staged .file-check {
+    background: var(--emerald);
+    border-color: var(--emerald);
+    color: #04130d;
+    font-weight: 800;
+  }
+
+  .file-name {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: #e2e8f0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .file-dir {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-dim);
+    margin-left: auto;
+    white-space: nowrap;
+  }
+
+  .status-letter {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    width: 14px;
+    text-align: center;
+    flex-shrink: 0;
+  }
+
+  .st-U { color: #3fb950; }
+  .st-M { color: #58a6ff; }
+  .st-D { color: #f85149; }
+
+  /* Graph Section */
+  .graph-list {
+    padding: 8px 10px 12px;
+    flex: 1;
+    overflow-y: auto;
+  }
+
+  .commit-row {
+    display: grid;
+    grid-template-columns: 36px 1fr auto;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 6px;
+    border-radius: 7px;
+    cursor: pointer;
+    font-size: 12px;
+    transition: background 0.14s;
+  }
+
+  .commit-row:hover {
+    background: rgba(255, 255, 255, 0.045);
+  }
+
+  .commit-row.active {
+    background: rgba(168, 85, 247, 0.14);
+  }
+
+  .commit-msg {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: #dce4f2;
+  }
+
+  .ref-pill {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  .ref-main { background: rgba(88, 166, 255, 0.16); color: #79c0ff; border: 1px solid rgba(88, 166, 255, 0.38); }
+  .ref-origin { background: rgba(163, 113, 247, 0.16); color: #d2a8ff; border: 1px solid rgba(163, 113, 247, 0.38); }
+
+  /* Diff Pane */
+  .app-diff {
+    display: flex;
+    flex-direction: column;
+    background: #0d1117;
+  }
+
+  .diff-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 14px;
+    background: #161b22;
+    border-bottom: 1px solid var(--border);
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .diff-filepath {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .diff-stat {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    display: inline-flex;
+    gap: 6px;
+  }
+
+  .diff-stat .add { color: #3fb950; }
+  .diff-stat .del { color: #f85149; }
+
+  .mode-switch {
+    display: inline-flex;
+    background: #0d1117;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 2px;
+  }
+
+  .mode-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 4px 10px;
+    border-radius: 5px;
+    cursor: pointer;
+    transition: all 0.14s;
+  }
+
+  .mode-btn.active {
+    background: #21262d;
+    color: var(--text);
+  }
+
+  .diff-content {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.65;
+    overflow-x: auto;
+    flex: 1;
+    padding: 8px 0;
+  }
+
+  .diff-hunk {
+    background: rgba(56, 139, 253, 0.1);
+    color: #79c0ff;
+    padding: 4px 16px;
+    font-size: 11.5px;
+    margin-bottom: 4px;
+  }
+
+  .diff-line {
+    display: grid;
+    grid-template-columns: 44px 44px 20px 1fr;
+    padding: 0 16px 0 8px;
+    white-space: pre;
+  }
+
+  .diff-line.split {
+    grid-template-columns: 38px 1fr 38px 1fr;
+    gap: 0;
+    padding: 0 8px;
+  }
+
+  .diff-ln {
+    color: var(--text-dim);
+    text-align: right;
+    padding-right: 10px;
+    user-select: none;
+    font-size: 11px;
+  }
+
+  .diff-sign {
+    text-align: center;
+    font-weight: 700;
+    user-select: none;
+  }
+
+  .diff-line.is-add {
+    background: rgba(46, 160, 67, 0.15);
+    color: #e6edf3;
+  }
+
+  .diff-line.is-add .diff-sign { color: #3fb950; }
+
+  .diff-line.is-del {
+    background: rgba(248, 81, 73, 0.15);
+    color: #e6edf3;
+  }
+
+  .diff-line.is-del .diff-sign { color: #f85149; }
+
+  .split-cell {
+    padding: 0 8px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .split-cell.del { background: rgba(248, 81, 73, 0.15); color: #e6edf3; border-right: 1px solid var(--border); }
+  .split-cell.add { background: rgba(46, 160, 67, 0.15); color: #e6edf3; }
+  .split-cell.ctx { border-right: 1px solid var(--border); color: var(--text-muted); }
+
+  .toast {
+    margin: 10px 14px 12px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    background: rgba(46, 160, 67, 0.14);
+    border: 1px solid rgba(63, 185, 80, 0.35);
+    color: #7ee787;
+    font-size: 12px;
+    display: none;
+  }
+
+  .toast.show {
+    display: block;
+  }
+
+  /* Tech Stack Comparison */
+  .stack-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 18px;
+  }
+
+  .stack-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 24px;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
+
+  .stack-card.recommended {
+    border-color: rgba(88, 166, 255, 0.55);
+    background: #161b22;
+    box-shadow: 0 0 0 1px rgba(88, 166, 255, 0.18) inset;
+  }
+
+  .stack-header {
+    margin-bottom: 16px;
+  }
+
+  .stack-name {
+    font-size: 19px;
+    font-weight: 700;
+    margin: 10px 0 4px;
+  }
+
+  .stack-sub {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .meter-group {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 16px 0 18px;
+  }
+
+  .meter-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .meter-label {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .meter-bar {
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.07);
+    overflow: hidden;
+  }
+
+  .meter-fill {
+    height: 100%;
+    border-radius: 999px;
+  }
+
+  .pros-cons {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    font-size: 12.5px;
+    color: #cbd5e1;
+    margin-top: auto;
+    padding-top: 14px;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+  }
+
+  .pros-cons li {
+    display: flex;
+    gap: 8px;
+  }
+
+  /* Architecture Hybrid Box */
+  .arch-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 28px;
+  }
+
+  .arch-diagram {
+    display: grid;
+    grid-template-columns: 1fr 48px 1.25fr 48px 1fr;
+    align-items: center;
+    gap: 10px;
+    margin: 20px 0 24px;
+  }
+
+  .arch-node {
+    background: #0d1117;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px;
+  }
+
+  .arch-node h4 {
+    font-size: 14px;
+    margin-bottom: 6px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .arch-node p {
+    font-size: 12.5px;
+    color: var(--text-muted);
+  }
+
+  .arch-split {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-top: 12px;
+  }
+
+  .arch-subbox {
+    background: rgba(8, 10, 15, 0.7);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 12px;
+  }
+
+  .arch-subbox code {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: #fdba74;
+  }
+
+  .arch-arrow {
+    text-align: center;
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+    font-size: 18px;
+  }
+
+  .callout {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    padding: 14px 16px;
+    border-radius: 8px;
+    background: rgba(56, 139, 253, 0.08);
+    border: 1px solid rgba(88, 166, 255, 0.25);
+    font-size: 13px;
+    color: var(--text);
+  }
+
+  /* Roadmap */
+  .roadmap-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 16px;
+  }
+
+  .phase-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px;
+    position: relative;
+  }
+
+  .phase-num {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--blue);
+    margin-bottom: 8px;
+  }
+
+  .phase-card h3 {
+    font-size: 16px;
+    margin-bottom: 10px;
+  }
+
+  .phase-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12.5px;
+    color: var(--text-muted);
+  }
+
+  .phase-list li::before {
+    content: "- ";
+    color: var(--emerald);
+    font-family: var(--font-mono);
+  }
+
+  footer {
+    text-align: center;
+    color: var(--text-dim);
+    font-size: 12.5px;
+    padding-top: 24px;
+    border-top: 1px solid var(--border);
+  }
+
+  @media (max-width: 980px) {
+    .hero-stats, .roadmap-grid, .mini-callout-grid { grid-template-columns: repeat(2, 1fr); }
+    .bento-2, .stack-grid, .app-body { grid-template-columns: 1fr; }
+    .app-sidebar { border-right: none; border-bottom: 1px solid rgba(255,255,255,0.07); }
+    .arch-diagram { grid-template-columns: 1fr; }
+    .arch-arrow { transform: rotate(90deg); }
+    .nav-links { display: none; }
+  }
+
+  @media (max-width: 560px) {
+    .hero-stats, .feature-grid, .roadmap-grid, .arch-split, .mini-callout-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+  <div class="container">
+    <!-- Top Bar -->
+    <nav class="topbar">
+      <div class="brand">
+        <div class="brand-mark">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="6" cy="6" r="3"></circle>
+            <circle cx="6" cy="18" r="3"></circle>
+            <circle cx="18" cy="12" r="3"></circle>
+            <path d="M6 9v6"></path>
+            <path d="M9 6h3a6 6 0 0 1 6 6"></path>
+          </svg>
+        </div>
+        <span>Twig</span>
+        <span style="color: var(--text-dim); font-weight: 500; font-size: 13px;">/ Rust Git Client Proposal</span>
+      </div>
+      <div class="nav-links">
+        <a href="#scope">機能スコープ</a>
+        <a href="#mockup">UIモック</a>
+        <a href="#stacks">Rust構成案</a>
+        <a href="#architecture">設計の勘所</a>
+        <a href="#roadmap">ロードマップ</a>
+      </div>
+      <span class="pill-tag">Rust + Lightweight</span>
+    </nav>
+
+    <!-- Hero -->
+    <header class="hero">
+      <div class="hero-badge">
+        <span class="dot"></span>
+        <span>VS Code のソース管理欄だけを切り出して、もっと速く・もっと軽く</span>
+      </div>
+      <h1>毎日の Git 操作だけを極めた<br><span class="accent">超軽量 Rust クライアント</span>構想</h1>
+      <p class="hero-sub">
+        「変更確認・差分チェック・ステージ・コミット・プッシュ・ログのグラフ確認」の6つだけに機能を厳選。エディタを開かずに 0.1 秒で立ち上がり、サッと差分を見て Ctrl+Enter で確定できる単体デスクトップアプリの設計案です。
+      </p>
+
+      <div class="hero-stats">
+        <div class="stat-card">
+          <div class="stat-value" style="color: var(--text);">~100ms</div>
+          <div class="stat-label">目標起動時間 (コールド起動)</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value" style="color: var(--emerald);">20–45 MB</div>
+          <div class="stat-label">想定メモリ消費 (Electronの約1/5)</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value" style="color: var(--blue);">6 Core</div>
+          <div class="stat-label">日常の95%をカバーする厳選機能</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value" style="color: var(--purple);">100%</div>
+          <div class="stat-label">既存 SSH / 認証 / hooks 互換</div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Section 1: Scope -->
+    <section id="scope" class="section">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker">01 / CONCEPT & SCOPE</div>
+          <h2 class="section-title">「やること」と「やらないこと」の線引き</h2>
+        </div>
+        <p class="section-desc">軽量アプリが肥大化しない秘訣は、最初にスコープを鋭く絞ること。日常操作の気持ちよさに全振りします。</p>
+      </div>
+
+      <div class="bento-2">
+        <div class="card">
+          <div class="card-title-row">
+            <div class="card-title">
+              <span style="color: var(--emerald);">●</span> 搭載する 6 つのコア機能
+            </div>
+            <span class="badge badge-emerald">MUST HAVE</span>
+          </div>
+          <div class="feature-grid">
+            <div class="feature-item">
+              <div class="feature-item-head"><span>1.</span> 変更ファイル一覧 & 自動監視</div>
+              <p>M / U / D ステータスを色分け表示。ファイル保存を検知して自動リロード。</p>
+            </div>
+            <div class="feature-item">
+              <div class="feature-item-head"><span>2.</span> ワンクリック Add / Unstage</div>
+              <p>チェックボックスまたはスペースキーで即ステージング。全選択も1クリック。</p>
+            </div>
+            <div class="feature-item">
+              <div class="feature-item-head"><span>3.</span> 即時コミット (Ctrl+Enter)</div>
+              <p>メッセージ欄から手を離さず確定。直前コミットの Amend にも対応。</p>
+            </div>
+            <div class="feature-item">
+              <div class="feature-item-head"><span>4.</span> Push / Pull & 差分バッジ</div>
+              <p>「0↓ 7↑」のように未送信・未取得数を常時表示。ボタン1つで同期。</p>
+            </div>
+            <div class="feature-item">
+              <div class="feature-item-head"><span>5.</span> 爆速 Diff ビューア</div>
+              <p>Unified / Split 切替、シンタックスハイライト、変更行のみジャンプ。</p>
+            </div>
+            <div class="feature-item">
+              <div class="feature-item-head"><span>6.</span> ブランチグラフ & ログ</div>
+              <p>main と origin/main の位置がひと目でわかるSVGグラフ。過去コミットの差分も即閲覧。</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title-row">
+            <div class="card-title">
+              <span style="color: var(--rose);">●</span> あえて作らない機能
+            </div>
+            <span class="badge badge-rose">NON-GOALS</span>
+          </div>
+          <ul class="non-goal-list">
+            <li><span class="x">×</span><span>複雑な Interactive Rebase や 3-way マージコンフリクト専用エディタ (必要な時だけ VS Code 等へ渡す)</span></li>
+            <li><span class="x">×</span><span>GitHub / GitLab の PR レビュー・Issue 管理・Actions ダッシュボード統合</span></li>
+            <li><span class="x">×</span><span>コード編集機能・ファイルツリー・統合ターミナル・プラグイン機構</span></li>
+            <li><span class="x">×</span><span>独自の認証管理画面 (OS の Git Credential Manager や SSH Agent をそのまま利用)</span></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: Interactive Mockup -->
+    <section id="mockup" class="section">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker">02 / INTERACTIVE UI CONCEPT · MINI + EXPANDABLE DIFF</div>
+          <h2 class="section-title">普段は「ミニ常駐」、見たい時だけ「差分を横展開」</h2>
+        </div>
+        <p class="section-desc">画面の端にスリムに常時表示しておき、ファイルやコミットをクリックした瞬間だけ右(または左)へ Diff をスッと展開できます。</p>
+      </div>
+
+      <div class="mockup-toolbar">
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          <div class="mode-switch">
+            <button id="btnViewMini" class="mode-btn active" onclick="setViewMode('mini')">📌 ミニ常駐モード (368px)</button>
+            <button id="btnViewFull" class="mode-btn" onclick="setViewMode('full')">◫ Diff 展開モード</button>
+          </div>
+          <button id="btnPin" class="btn-mini pin-btn active" onclick="togglePin()" title="常に最前面に表示 (Always on Top)">
+            📌 最前面固定: ON
+          </button>
+        </div>
+        <span style="font-size:12px; color:var(--text-muted);">
+          ミニ表示のまま下のファイル名やコミットをクリックすると、Diff が自動で展開します (Esc で元に戻る)
+        </span>
+      </div>
+
+      <div class="mockup-stage">
+        <div id="appShell" class="app-shell is-mini is-pinned">
+          <div class="app-titlebar">
+            <div style="display:flex; align-items:center; gap:10px;">
+              <div class="window-dots">
+                <i style="background:#ef4444;"></i>
+                <i style="background:#f59e0b;"></i>
+                <i style="background:#22c55e;"></i>
+              </div>
+              <div class="repo-bar">
+                <span class="repo-chip">
+                  <span style="color:#60a5fa;">▣</span> ERPDesign
+                </span>
+                <span class="repo-chip">
+                  <span style="color:#34d399;">⎇</span> main*
+                </span>
+                <span class="repo-chip hide-in-mini" id="syncBadge">0↓ 7↑</span>
+              </div>
+            </div>
+            <div class="sync-actions">
+              <button class="btn-mini" onclick="triggerToast('origin/main から最新の変更を確認しました (0件の更新)')" title="Pull">↓</button>
+              <button class="btn-mini push" onclick="handlePush()" title="Push">↑ <span id="aheadCount">7</span></button>
+              <button id="btnToggleDrawer" class="btn-mini" onclick="toggleDrawer()" title="Diffパネルを開閉">◫</button>
+            </div>
+          </div>
+
+          <div class="app-body">
+            <!-- Left Sidebar -->
+            <div class="app-sidebar">
+              <div class="pane-section">
+                <div class="pane-label">
+                  <span>コミット</span>
+                  <span style="font-family:var(--font-mono); font-size:10px; color:var(--text-dim);">Ctrl+Enter</span>
+                </div>
+                <div class="commit-box">
+                  <input id="commitMsgInput" class="commit-input" type="text" placeholder="メッセージを入力 (例: feat: ダークテーマ調整)">
+                  <button class="commit-btn" onclick="handleCommit()">✓ コミット (<span id="stagedNum">3</span>件をステージ中)</button>
+                </div>
+              </div>
+
+              <div class="pane-section">
+                <div class="pane-label">
+                  <span>変更 (クリックでDiff展開 / 左でAdd)</span>
+                  <span class="count-pill" id="changeCount">5</span>
+                </div>
+                <div class="file-list" id="fileList"></div>
+              </div>
+
+              <div class="graph-list">
+                <div class="pane-label" style="padding: 4px 4px 0;">
+                  <span>グラフ & ログ</span>
+                  <span style="font-size:10px; color:var(--text-dim);">自動更新 ON</span>
+                </div>
+                <div id="commitGraph"></div>
+              </div>
+
+              <div id="toast" class="toast"></div>
+            </div>
+
+            <!-- Right Diff Pane -->
+            <div class="app-diff">
+              <div class="diff-header">
+                <div class="diff-filepath">
+                  <span id="diffTitle">mock/js/theme.js</span>
+                  <span class="diff-stat" id="diffStat">
+                    <span class="add">+6</span>
+                    <span class="del">-2</span>
+                  </span>
+                </div>
+                <div style="display:flex; align-items:center; gap:8px;">
+                  <div class="mode-switch">
+                    <button id="btnUnified" class="mode-btn active" onclick="setDiffMode('unified')">Unified</button>
+                    <button id="btnSplit" class="mode-btn" onclick="setDiffMode('split')">Split</button>
+                  </div>
+                  <button class="btn-mini" onclick="setViewMode('mini')" title="ミニ表示に戻す (Esc)">✕ 閉じる</button>
+                </div>
+              </div>
+              <div class="diff-content" id="diffContent"></div>
+            </div>
+          </div>
+        </div>
+        <div class="stage-hint" id="stageHint">Mode: Mini Always-on-Top (368px) — Click any file to expand Diff</div>
+      </div>
+
+      <div class="mini-callout-grid">
+        <div class="mini-callout">
+          <div class="mini-callout-title"><span style="color:var(--rust);">📌</span> 最前面固定 & 半透明</div>
+          <p>Always on Top をワンクリック切替。非アクティブ時だけ少し透過させると作業画面を邪魔しません。</p>
+        </div>
+        <div class="mini-callout">
+          <div class="mini-callout-title"><span style="color:var(--blue);">◫</span> 画面端に合わせた展開</div>
+          <p>右端に置いていれば左へ、左端に置いていれば右へ Diff を展開。ウィンドウが画面外へはみ出しません。</p>
+        </div>
+        <div class="mini-callout">
+          <div class="mini-callout-title"><span style="color:var(--emerald);">⌨</span> ホットキー & トレイ常駐</div>
+          <p>システムトレイに常駐し、グローバルショートカット (例: Alt+G) で即フォーカス・表示/非表示を切替。</p>
+        </div>
+        <div class="mini-callout">
+          <div class="mini-callout-title"><span style="color:var(--purple);">🦀</span> Tauri v2 で標準実装</div>
+          <p>set_always_on_top / set_size / トレイ常駐 / グローバルショートカットが公式プラグインで即組めます。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: Tech Stack Options -->
+    <section id="stacks" class="section">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker">03 / RUST ARCHITECTURE OPTIONS</div>
+          <h2 class="section-title">Rust で作る 3 つの実装アプローチ</h2>
+        </div>
+        <p class="section-desc">「軽さ」「UIの美しさ」「作りやすさ」のトレードオフから、目的に合う構成を選べます。</p>
+      </div>
+
+      <div class="stack-grid">
+        <!-- Option A -->
+        <div class="stack-card recommended">
+          <div class="stack-header">
+            <span class="badge badge-rust">★ イチオシ / バランス最強</span>
+            <h3 class="stack-name">案A: Tauri v2 + Rust</h3>
+            <div class="stack-sub">Rust Core + OS標準 WebView2 + Svelte/Vanilla</div>
+          </div>
+
+          <div class="meter-group">
+            <div class="meter-row">
+              <div class="meter-label"><span>軽さ・省メモリ (30–50MB)</span><span>★★★★☆</span></div>
+              <div class="meter-bar"><div class="meter-fill" style="width:82%; background:var(--emerald);"></div></div>
+            </div>
+            <div class="meter-row">
+              <div class="meter-label"><span>UIの美しさ・Diff表現力</span><span>★★★★★</span></div>
+              <div class="meter-bar"><div class="meter-fill" style="width:98%; background:var(--blue);"></div></div>
+            </div>
+            <div class="meter-row">
+              <div class="meter-label"><span>開発スピード・保守性</span><span>★★★★★</span></div>
+              <div class="meter-bar"><div class="meter-fill" style="width:94%; background:var(--rust);"></div></div>
+            </div>
+          </div>
+
+          <ul class="pros-cons">
+            <li><span style="color:var(--emerald);">+</span><span>SVGブランチグラフやシンタックスハイライト付きDiffがHTML/CSSで圧倒的に綺麗に作れる</span></li>
+            <li><span style="color:var(--emerald);">+</span><span>配布バイナリが数MB。Windows標準WebView2を使うためElectronより段違いに軽い</span></li>
+            <li><span style="color:var(--amber);">△</span><span>Pure Rust GUIに比べるとメモリは15〜20MBほど多くなる</span></li>
+          </ul>
+        </div>
+
+        <!-- Option B -->
+        <div class="stack-card">
+          <div class="stack-header">
+            <span class="badge badge-blue">極限の軽量ネイティブ</span>
+            <h3 class="stack-name">案B: Pure Rust GUI</h3>
+            <div class="stack-sub">egui / iced / GPUI (Zed製)</div>
+          </div>
+
+          <div class="meter-group">
+            <div class="meter-row">
+              <div class="meter-label"><span>軽さ・省メモリ (10–25MB)</span><span>★★★★★</span></div>
+              <div class="meter-bar"><div class="meter-fill" style="width:98%; background:var(--emerald);"></div></div>
+            </div>
+            <div class="meter-row">
+              <div class="meter-label"><span>UIの美しさ・Diff表現力</span><span>★★★☆☆</span></div>
+              <div class="meter-bar"><div class="meter-fill" style="width:68%; background:var(--blue);"></div></div>
+            </div>
+            <div class="meter-row">
+              <div class="meter-label"><span>開発スピード・保守性</span><span>★★★☆☆</span></div>
+              <div class="meter-bar"><div class="meter-fill" style="width:62%; background:var(--rust);"></div></div>
+            </div>
+          </div>
+
+          <ul class="pros-cons">
+            <li><span style="color:var(--emerald);">+</span><span>WebView不要の完全単一バイナリ。起動数十ミリ秒の異次元レスポンス</span></li>
+            <li><span style="color:var(--emerald);">+</span><span>Rustだけで完結し、フロントエンドのビルドツールチェーンが不要</span></li>
+            <li><span style="color:var(--amber);">△</span><span>日本語フォント設定・テキストコピー・Split Diffの作り込みに工数がかかる</span></li>
+          </ul>
+        </div>
+
+        <!-- Option C -->
+        <div class="stack-card">
+          <div class="stack-header">
+            <span class="badge badge-purple">キーボード爆速派</span>
+            <h3 class="stack-name">案C: Pure Rust TUI</h3>
+            <div class="stack-sub">Ratatui + git2 / gix</div>
+          </div>
+
+          <div class="meter-group">
+            <div class="meter-row">
+              <div class="meter-label"><span>軽さ・省メモリ (5–10MB)</span><span>★★★★★</span></div>
+              <div class="meter-bar"><div class="meter-fill" style="width:100%; background:var(--emerald);"></div></div>
+            </div>
+            <div class="meter-row">
+              <div class="meter-label"><span>UIの美しさ・マウス操作</span><span>★★☆☆☆</span></div>
+              <div class="meter-bar"><div class="meter-fill" style="width:45%; background:var(--blue);"></div></div>
+            </div>
+            <div class="meter-row">
+              <div class="meter-label"><span>開発スピード・保守性</span><span>★★★★☆</span></div>
+              <div class="meter-bar"><div class="meter-fill" style="width:82%; background:var(--rust);"></div></div>
+            </div>
+          </div>
+
+          <ul class="pros-cons">
+            <li><span style="color:var(--emerald);">+</span><span>ターミナルから即起動でき、リモートSSH先でもそのまま動く</span></li>
+            <li><span style="color:var(--emerald);">+</span><span>lazygit の「必要最小限・超シンプル版」を自分好みに作れる</span></li>
+            <li><span style="color:var(--amber);">△</span><span>添付画像のようなグラフィカルなブランチ線やマウス主体の操作感はGUIに譲る</span></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 4: Hybrid Git Engine -->
+    <section id="architecture" class="section">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker">04 / SECRET SAUCE</div>
+          <h2 class="section-title">Rust × Git 実装でハマらない「ハイブリッド設計」</h2>
+        </div>
+        <p class="section-desc">全部を libgit2 で実装しようとすると SSH鍵・プロキシ・Git hooks で必ず苦労します。役割分担が成功の鍵です。</p>
+      </div>
+
+      <div class="arch-card">
+        <div class="arch-diagram">
+          <div class="arch-node">
+            <h4><span style="color:#60a5fa;">◆</span> UI Layer</h4>
+            <p>変更一覧・Diff表示・SVGグラフ描画を担当。状態更新は Rust からの非同期イベントで受け取る。</p>
+          </div>
+          <div class="arch-arrow">⇄</div>
+          <div class="arch-node" style="border-color: rgba(249,115,22,0.35);">
+            <h4><span style="color:#fb923c;">◆</span> Rust Core (Hybrid Engine)</h4>
+            <p>読み取りの爆速さと、通信・認証の確実さを両立する2系統構成。</p>
+            <div class="arch-split">
+              <div class="arch-subbox">
+                <div style="font-weight:700; color:#34d399; margin-bottom:4px;">Read系 (爆速インプロセス)</div>
+                <code>git2</code> / <code>gix</code><br>
+                <span style="color:var(--text-muted);">status / diff / log / graph計算</span>
+              </div>
+              <div class="arch-subbox">
+                <div style="font-weight:700; color:#93c5fd; margin-bottom:4px;">Write/通信系 (完全互換)</div>
+                <code>tokio::process (git CLI)</code><br>
+                <span style="color:var(--text-muted);">push / pull / commit hooks / 認証</span>
+              </div>
+            </div>
+          </div>
+          <div class="arch-arrow">⇄</div>
+          <div class="arch-node">
+            <h4><span style="color:#c084fc;">◆</span> OS / Watcher</h4>
+            <p><code>notify</code> crate でファイル変更を検知して自動更新。認証は OS の Git Credential Manager に委譲。</p>
+          </div>
+        </div>
+
+        <div class="callout">
+          <div style="font-size:18px; line-height:1;">💡</div>
+          <div>
+            <strong>設計のポイント:</strong> <code>git2</code> (または <code>gix</code>) だけで <code>push</code> を実装すると、Windows の Git Credential Manager・社内プロキシ・SSH config・pre-commit hook が動かず詰まりがちです。<strong>参照系は Rust ライブラリでミリ秒応答、変更・リモート通信系はシステムの <code>git</code> コマンドを裏で叩く</strong>ハイブリッド構成にすると、爆速かつトラブルゼロになります。
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 5: Roadmap -->
+    <section id="roadmap" class="section">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker">05 / BUILD ROADMAP</div>
+          <h2 class="section-title">小さく作ってすぐ使える 4 ステップ</h2>
+        </div>
+        <p class="section-desc">Phase 1 の時点で日常の「確認→Add→Commit→Push」が完結するため、最初から実戦投入できます。</p>
+      </div>
+
+      <div class="roadmap-grid">
+        <div class="phase-card">
+          <div class="phase-num">PHASE 01 · MVP</div>
+          <h3>基本サイクル完成</h3>
+          <ul class="phase-list">
+            <li>リポジトリを開く・記憶</li>
+            <li>変更ファイル一覧 (M/U/D)</li>
+            <li>Add / Unstage 切替</li>
+            <li>Commit (Ctrl+Enter) & Push</li>
+          </ul>
+        </div>
+        <div class="phase-card">
+          <div class="phase-num">PHASE 02 · DIFF</div>
+          <h3>気持ちいい差分確認</h3>
+          <ul class="phase-list">
+            <li>Unified / Split Diff 切替</li>
+            <li>言語別シンタックスハイライト</li>
+            <li>変更箇所 (Hunk) ジャンプ</li>
+            <li>ファイル単位の Discard 確認</li>
+          </ul>
+        </div>
+        <div class="phase-card">
+          <div class="phase-num">PHASE 03 · GRAPH</div>
+          <h3>ログ & グラフ可視化</h3>
+          <ul class="phase-list">
+            <li>ブランチ分岐・マージ線描画</li>
+            <li>main / origin バッジ表示</li>
+            <li>過去コミットの変更一覧 & Diff</li>
+            <li>コミットメッセージ検索</li>
+          </ul>
+        </div>
+        <div class="phase-card">
+          <div class="phase-num">PHASE 04 · POLISH</div>
+          <h3>常駐・爆速チューニング</h3>
+          <ul class="phase-list">
+            <li>notify による自動リロード</li>
+            <li>複数リポジトリのタブ/切替</li>
+            <li>ブランチ切替・新規作成</li>
+            <li>ショートカット最適化</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      Twig Proposal Infographic — Built for fast, distraction-free daily Git workflows with Rust.
+    </footer>
+  </div>
+
+<script>
+  const files = [
+    {
+      name: 'uiux_redesign_infographic.html',
+      dir: 'docs',
+      status: 'U',
+      staged: true,
+      add: 42,
+      del: 0,
+      hunk: '@@ -0,0 +1,8 @@ (新規ファイル)',
+      lines: [
+        { type: 'add', old: '', nw: 1, text: '<!DOCTYPE html>' },
+        { type: 'add', old: '', nw: 2, text: '<html lang="ja">' },
+        { type: 'add', old: '', nw: 3, text: '<head><title>UI/UX Redesign</title></head>' },
+        { type: 'add', old: '', nw: 4, text: '<body class="theme-slate">' },
+        { type: 'add', old: '', nw: 5, text: '  <main class="bento-grid">...</main>' },
+        { type: 'add', old: '', nw: 6, text: '</body></html>' }
+      ]
+    },
+    {
+      name: 'index.html',
+      dir: 'mock',
+      status: 'M',
+      staged: true,
+      add: 4,
+      del: 2,
+      hunk: '@@ -24,6 +24,8 @@ <header class="app-header">',
+      lines: [
+        { type: 'ctx', old: 24, nw: 24, text: '  <div class="brand-title">ERPDesign</div>' },
+        { type: 'del', old: 25, nw: '', text: '  <button id="themeBtn">切替</button>' },
+        { type: 'del', old: 26, nw: '', text: '  <link rel="stylesheet" href="old.css">' },
+        { type: 'add', old: '', nw: 25, text: '  <button id="themeBtn" aria-label="テーマ切替">Dark</button>' },
+        { type: 'add', old: '', nw: 26, text: '  <link rel="stylesheet" href="css/workspace.css">' },
+        { type: 'ctx', old: 27, nw: 27, text: '</header>' }
+      ]
+    },
+    {
+      name: 'workspace.css',
+      dir: 'mock\\css',
+      status: 'U',
+      staged: true,
+      add: 18,
+      del: 0,
+      hunk: '@@ -0,0 +1,6 @@ (新規スタイルシート)',
+      lines: [
+        { type: 'add', old: '', nw: 1, text: ':root {' },
+        { type: 'add', old: '', nw: 2, text: '  --surface: #0f141d;' },
+        { type: 'add', old: '', nw: 3, text: '  --surface-border: rgba(255, 255, 255, 0.08);' },
+        { type: 'add', old: '', nw: 4, text: '  --accent: #3b82f6;' },
+        { type: 'add', old: '', nw: 5, text: '}' }
+      ]
+    },
+    {
+      name: 'sidenav.js',
+      dir: 'mock\\js',
+      status: 'M',
+      staged: false,
+      add: 5,
+      del: 1,
+      hunk: '@@ -41,5 +41,9 @@ export function toggleNav(panel) {',
+      lines: [
+        { type: 'ctx', old: 41, nw: 41, text: '  const isOpen = panel.dataset.open === "true";' },
+        { type: 'del', old: 42, nw: '', text: '  panel.style.display = isOpen ? "none" : "block";' },
+        { type: 'add', old: '', nw: 42, text: '  panel.dataset.open = String(!isOpen);' },
+        { type: 'add', old: '', nw: 43, text: '  panel.classList.toggle("is-collapsed", isOpen);' },
+        { type: 'ctx', old: 43, nw: 44, text: '  saveSidebarState(!isOpen);' }
+      ]
+    },
+    {
+      name: 'theme.js',
+      dir: 'mock\\js',
+      status: 'M',
+      staged: false,
+      add: 6,
+      del: 2,
+      hunk: '@@ -12,7 +12,11 @@ export function applyTheme(mode) {',
+      lines: [
+        { type: 'ctx', old: 12, nw: 12, text: '  const root = document.documentElement;' },
+        { type: 'del', old: 13, nw: '', text: '  root.style.background = mode === "dark" ? "#111" : "#fff";' },
+        { type: 'del', old: 14, nw: '', text: '  localStorage.setItem("theme", mode);' },
+        { type: 'add', old: '', nw: 13, text: '  const next = mode === "dark" ? "slate-dark" : "clean-light";' },
+        { type: 'add', old: '', nw: 14, text: '  root.setAttribute("data-theme", next);' },
+        { type: 'add', old: '', nw: 15, text: '  localStorage.setItem("erp.theme", next);' },
+        { type: 'ctx', old: 15, nw: 16, text: '  dispatchThemeChanged(next);' }
+      ]
+    }
+  ];
+
+  const commits = [
+    {
+      hash: 'a91f3c2',
+      msg: 'fix: 保存先から消えた ID の版を忘れず再採番する',
+      ref: { label: 'main', cls: 'ref-main' },
+      color: '#3b82f6',
+      branch: 0,
+      diffTitle: 'commit a91f3c2 · src/storage/id_manager.rs',
+      add: 9,
+      del: 3,
+      hunk: '@@ -88,6 +88,12 @@ fn next_version(id: &str) -> u32 {',
+      lines: [
+        { type: 'ctx', old: 88, nw: 88, text: '    let cached = self.versions.get(id).copied();' },
+        { type: 'del', old: 89, nw: '', text: '    cached.unwrap_or(0) + 1' },
+        { type: 'add', old: '', nw: 89, text: '    let disk_ver = self.read_disk_version(id).unwrap_or(0);' },
+        { type: 'add', old: '', nw: 90, text: '    cached.unwrap_or(0).max(disk_ver) + 1' },
+        { type: 'ctx', old: 90, nw: 91, text: '}' }
+      ]
+    },
+    {
+      hash: '7c40b18',
+      msg: 'feat: 流れの枠を押すとタスクをそのステップで絞り込む',
+      ref: null,
+      color: '#3b82f6',
+      branch: 0,
+      diffTitle: 'commit 7c40b18 · mock/js/flow_filter.js',
+      add: 12,
+      del: 2,
+      hunk: '@@ -15,4 +15,10 @@ flowNode.addEventListener("click", () => {',
+      lines: [
+        { type: 'del', old: 15, nw: '', text: '  selectNode(node.id);' },
+        { type: 'add', old: '', nw: 15, text: '  const active = toggleStepFilter(node.stepId);' },
+        { type: 'add', old: '', nw: 16, text: '  renderTaskList(active ? node.stepId : null);' },
+        { type: 'ctx', old: 16, nw: 17, text: '});' }
+      ]
+    },
+    {
+      hash: '5e88d04',
+      msg: 'feat: プロセスを 3 段 (全体・流れ・サブ) に整理',
+      ref: null,
+      color: '#3b82f6',
+      branch: 0,
+      diffTitle: 'commit 5e88d04 · docs/process_hierarchy.md',
+      add: 15,
+      del: 4,
+      hunk: '@@ -3,4 +3,7 @@ ## プロセス階層',
+      lines: [
+        { type: 'del', old: 3, nw: '', text: '- 全体マップ / 詳細' },
+        { type: 'add', old: '', nw: 3, text: '- Level 1: 全体マップ' },
+        { type: 'add', old: '', nw: 4, text: '- Level 2: 流れのマップ' },
+        { type: 'add', old: '', nw: 5, text: '- Level 3: サブプロセス' }
+      ]
+    },
+    {
+      hash: '2b19a7e',
+      msg: 'feat: 導入スタジオのワークスペース基盤を追加',
+      ref: { label: 'origin/main', cls: 'ref-origin' },
+      color: '#a855f7',
+      branch: 0,
+      diffTitle: 'commit 2b19a7e · mock/index.html',
+      add: 28,
+      del: 5,
+      hunk: '@@ -10,4 +10,7 @@ <section id="studio">',
+      lines: [
+        { type: 'ctx', old: 10, nw: 10, text: '<section id="studio">' },
+        { type: 'add', old: '', nw: 11, text: '  <aside class="studio-nav"></aside>' },
+        { type: 'add', old: '', nw: 12, text: '  <div class="studio-canvas"></div>' },
+        { type: 'ctx', old: 11, nw: 13, text: '</section>' }
+      ]
+    },
+    {
+      hash: '1f90c3a',
+      msg: 'Merge branch \'main\' of github.com/org/ERPDesign',
+      ref: null,
+      color: '#a855f7',
+      branch: 1,
+      diffTitle: 'commit 1f90c3a · Merge commit',
+      add: 6,
+      del: 1,
+      hunk: '@@ Merge Summary @@',
+      lines: [
+        { type: 'ctx', old: 1, nw: 1, text: 'Merged remote-tracking branch origin/main' },
+        { type: 'add', old: '', nw: 2, text: '+ mock/css/theme.css (青みグレー背景を反映)' }
+      ]
+    },
+    {
+      hash: '0d44e11',
+      msg: 'モックのダークテーマの地を青みグレーに変更',
+      ref: null,
+      color: '#f59e0b',
+      branch: 2,
+      diffTitle: 'commit 0d44e11 · mock/css/theme.css',
+      add: 2,
+      del: 2,
+      hunk: '@@ -1,4 +1,4 @@ body.dark {',
+      lines: [
+        { type: 'del', old: 2, nw: '', text: '  background: #141414;' },
+        { type: 'add', old: '', nw: 2, text: '  background: #0f141d;' }
+      ]
+    }
+  ];
+
+  let selected = { kind: 'file', index: 4 };
+  let diffMode = 'unified';
+  let viewMode = 'mini';
+  let isPinned = true;
+  let ahead = 7;
+
+  function setViewMode(mode) {
+    viewMode = mode;
+    const shell = document.getElementById('appShell');
+    shell.classList.toggle('is-mini', mode === 'mini');
+    document.getElementById('btnViewMini').classList.toggle('active', mode === 'mini');
+    document.getElementById('btnViewFull').classList.toggle('active', mode === 'full');
+    document.getElementById('stageHint').textContent = mode === 'mini'
+      ? 'Mode: Mini Always-on-Top (368px) — Click any file to expand Diff'
+      : 'Mode: Expanded Diff Drawer — Press Esc or ✕ to return to Mini';
+  }
+
+  function toggleDrawer() {
+    setViewMode(viewMode === 'mini' ? 'full' : 'mini');
+  }
+
+  function togglePin() {
+    isPinned = !isPinned;
+    const btn = document.getElementById('btnPin');
+    btn.classList.toggle('active', isPinned);
+    btn.textContent = isPinned ? '📌 最前面固定: ON' : '📌 最前面固定: OFF';
+    document.getElementById('appShell').classList.toggle('is-pinned', isPinned);
+  }
+
+  function renderFiles() {
+    const el = document.getElementById('fileList');
+    el.innerHTML = '';
+    files.forEach((f, idx) => {
+      const row = document.createElement('div');
+      row.className = 'file-row' + (f.staged ? ' staged' : '') + (selected.kind === 'file' && selected.index === idx ? ' active' : '');
+      row.innerHTML = `
+        <span class="file-check" title="Stage / Unstage">✓</span>
+        <span class="file-name">${f.name}</span>
+        <span class="file-dir">${f.dir}</span>
+        <span class="status-letter st-${f.status}">${f.status}</span>
+      `;
+      row.querySelector('.file-check').addEventListener('click', (e) => {
+        e.stopPropagation();
+        f.staged = !f.staged;
+        renderFiles();
+      });
+      row.addEventListener('click', () => {
+        selected = { kind: 'file', index: idx };
+        if (viewMode === 'mini') setViewMode('full');
+        renderFiles();
+        renderCommits();
+        renderDiff();
+      });
+      el.appendChild(row);
+    });
+    document.getElementById('stagedNum').textContent = files.filter(f => f.staged).length;
+    document.getElementById('changeCount').textContent = files.length;
+  }
+
+  function renderCommits() {
+    const el = document.getElementById('commitGraph');
+    el.innerHTML = '';
+    commits.forEach((c, idx) => {
+      const row = document.createElement('div');
+      row.className = 'commit-row' + (selected.kind === 'commit' && selected.index === idx ? ' active' : '');
+      const svg = c.branch === 0
+        ? `<svg width="34" height="24" viewBox="0 0 34 24">
+             <line x1="10" y1="0" x2="10" y2="24" stroke="${c.color}" stroke-width="2" opacity="0.65"/>
+             <circle cx="10" cy="12" r="4" fill="${c.color}" stroke="#0f141d" stroke-width="1.5"/>
+           </svg>`
+        : c.branch === 1
+        ? `<svg width="34" height="24" viewBox="0 0 34 24">
+             <line x1="10" y1="0" x2="10" y2="24" stroke="#a855f7" stroke-width="2" opacity="0.65"/>
+             <path d="M10 12 C 18 12, 24 16, 24 24" fill="none" stroke="#f59e0b" stroke-width="2" opacity="0.8"/>
+             <circle cx="10" cy="12" r="4.5" fill="#0f141d" stroke="#a855f7" stroke-width="2"/>
+           </svg>`
+        : `<svg width="34" height="24" viewBox="0 0 34 24">
+             <line x1="10" y1="0" x2="10" y2="24" stroke="#a855f7" stroke-width="2" opacity="0.65"/>
+             <path d="M24 0 L 24 14 C 24 20, 16 22, 10 24" fill="none" stroke="#f59e0b" stroke-width="2" opacity="0.8"/>
+             <circle cx="24" cy="11" r="4" fill="#f59e0b" stroke="#0f141d" stroke-width="1.5"/>
+           </svg>`;
+
+      row.innerHTML = `
+        <div style="display:flex;align-items:center;">${svg}</div>
+        <div class="commit-msg" title="${c.msg}">${c.msg}</div>
+        ${c.ref ? `<span class="ref-pill ${c.ref.cls}">${c.ref.label}</span>` : '<span></span>'}
+      `;
+      row.addEventListener('click', () => {
+        selected = { kind: 'commit', index: idx };
+        if (viewMode === 'mini') setViewMode('full');
+        renderFiles();
+        renderCommits();
+        renderDiff();
+      });
+      el.appendChild(row);
+    });
+  }
+
+  function escapeHtml(str) {
+    return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function renderDiff() {
+    const item = selected.kind === 'file' ? files[selected.index] : commits[selected.index];
+    document.getElementById('diffTitle').textContent = selected.kind === 'file' ? `${item.dir}/${item.name}` : item.diffTitle;
+    document.getElementById('diffStat').innerHTML = `<span class="add">+${item.add}</span><span class="del">-${item.del}</span>`;
+
+    const container = document.getElementById('diffContent');
+    let html = `<div class="diff-hunk">${escapeHtml(item.hunk)}</div>`;
+
+    if (diffMode === 'unified') {
+      item.lines.forEach(l => {
+        const cls = l.type === 'add' ? 'is-add' : l.type === 'del' ? 'is-del' : '';
+        const sign = l.type === 'add' ? '+' : l.type === 'del' ? '-' : ' ';
+        html += `<div class="diff-line ${cls}">
+          <span class="diff-ln">${l.old}</span>
+          <span class="diff-ln">${l.nw}</span>
+          <span class="diff-sign">${sign}</span>
+          <span>${escapeHtml(l.text)}</span>
+        </div>`;
+      });
+    } else {
+      item.lines.forEach(l => {
+        if (l.type === 'ctx') {
+          html += `<div class="diff-line split">
+            <span class="diff-ln">${l.old}</span>
+            <span class="split-cell ctx">${escapeHtml(l.text)}</span>
+            <span class="diff-ln">${l.nw}</span>
+            <span class="split-cell">${escapeHtml(l.text)}</span>
+          </div>`;
+        } else if (l.type === 'del') {
+          html += `<div class="diff-line split">
+            <span class="diff-ln">${l.old}</span>
+            <span class="split-cell del">- ${escapeHtml(l.text)}</span>
+            <span class="diff-ln"></span>
+            <span class="split-cell"></span>
+          </div>`;
+        } else {
+          html += `<div class="diff-line split">
+            <span class="diff-ln"></span>
+            <span class="split-cell ctx"></span>
+            <span class="diff-ln">${l.nw}</span>
+            <span class="split-cell add">+ ${escapeHtml(l.text)}</span>
+          </div>`;
+        }
+      });
+    }
+
+    container.innerHTML = html;
+  }
+
+  function setDiffMode(mode) {
+    diffMode = mode;
+    document.getElementById('btnUnified').classList.toggle('active', mode === 'unified');
+    document.getElementById('btnSplit').classList.toggle('active', mode === 'split');
+    renderDiff();
+  }
+
+  function triggerToast(msg) {
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(window.__toastTimer);
+    window.__toastTimer = setTimeout(() => t.classList.remove('show'), 2800);
+  }
+
+  function handleCommit() {
+    const input = document.getElementById('commitMsgInput');
+    const stagedCount = files.filter(f => f.staged).length;
+    if (stagedCount === 0) {
+      triggerToast('ステージされたファイルがありません (左のチェックを押してください)');
+      return;
+    }
+    const msg = input.value.trim() || 'chore: 作業途中の変更をコミット';
+    commits.forEach(c => { if (c.ref && c.ref.label === 'main') c.ref = null; });
+    commits.unshift({
+      hash: 'new0001',
+      msg,
+      ref: { label: 'main', cls: 'ref-main' },
+      color: '#3b82f6',
+      branch: 0,
+      diffTitle: `commit new0001 · ${stagedCount} files changed`,
+      add: 14,
+      del: 3,
+      hunk: '@@ 新規コミット @@',
+      lines: [
+        { type: 'add', old: '', nw: 1, text: `Committed: ${msg}` },
+        { type: 'ctx', old: '', nw: 2, text: `(${stagedCount} staged files included)` }
+      ]
+    });
+    ahead += 1;
+    document.getElementById('aheadCount').textContent = ahead;
+    document.getElementById('syncBadge').textContent = `0↓ ${ahead}↑`;
+    input.value = '';
+    renderCommits();
+    triggerToast(`コミットしました: "${msg}" (未プッシュ ${ahead}件)`);
+  }
+
+  function handlePush() {
+    if (ahead === 0) {
+      triggerToast('プッシュするコミットはありません');
+      return;
+    }
+    const pushed = ahead;
+    ahead = 0;
+    document.getElementById('aheadCount').textContent = '0';
+    document.getElementById('syncBadge').textContent = '0↓ 0↑';
+    triggerToast(`origin/main へ ${pushed} 件のコミットをプッシュしました`);
+  }
+
+  document.getElementById('commitMsgInput').addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      handleCommit();
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && viewMode === 'full') {
+      setViewMode('mini');
+    }
+  });
+
+  renderFiles();
+  renderCommits();
+  renderDiff();
+</script>
+</body>
+</html>

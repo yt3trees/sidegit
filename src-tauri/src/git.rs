@@ -1,0 +1,726 @@
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::Path;
+use tokio::process::Command;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchItem {
+    pub name: String,
+    pub is_current: bool,
+    pub is_remote: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChange {
+    pub path: String,
+    pub name: String,
+    pub dir: String,
+    pub status: String,
+    pub index_status: String,
+    pub work_status: String,
+    pub staged: bool,
+    pub unstaged: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoStatus {
+    pub repo_path: String,
+    pub repo_name: String,
+    pub branch: String,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub changes: Vec<FileChange>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefBadge {
+    pub label: String,
+    pub kind: String, // "head" | "local" | "remote" | "tag"
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitItem {
+    pub hash: String,
+    pub short_hash: String,
+    pub parents: Vec<String>,
+    pub refs: Vec<RefBadge>,
+    pub subject: String,
+    pub author: String,
+    pub date: String,
+    pub timestamp: i64,
+    pub lane: usize,
+    pub parent_lanes: Vec<usize>,
+    pub active_lanes: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitDetail {
+    pub hash: String,
+    pub short_hash: String,
+    pub author: String,
+    pub email: String,
+    pub date: String,
+    pub subject: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitFile {
+    pub path: String,
+    pub name: String,
+    pub dir: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffLine {
+    pub kind: String, // "ctx" | "add" | "del"
+    pub old_line: Option<u32>,
+    pub new_line: Option<u32>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffHunk {
+    pub header: String,
+    pub lines: Vec<DiffLine>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffResult {
+    pub title: String,
+    pub additions: u32,
+    pub deletions: u32,
+    pub is_binary: bool,
+    pub hunks: Vec<DiffHunk>,
+}
+
+async fn run_git(repo_path: &str, args: &[&str]) -> Result<String, String> {
+    run_git_inner(repo_path, args, false).await
+}
+
+/// 認証プロンプトで止まらないようにして実行する (バックグラウンド fetch 用)
+async fn run_git_noprompt(repo_path: &str, args: &[&str]) -> Result<String, String> {
+    run_git_inner(repo_path, args, true).await
+}
+
+async fn run_git_inner(repo_path: &str, args: &[&str], no_prompt: bool) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    if no_prompt {
+        cmd.env("GIT_TERMINAL_PROMPT", "0");
+    }
+    cmd.arg("-c")
+        .arg("core.quotepath=false")
+        .arg("-c")
+        .arg("color.ui=false")
+        .args(args)
+        .current_dir(repo_path);
+
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let output = cmd
+        .output()
+        .await
+        .map_err(|e| format!("git コマンドの実行に失敗しました: {e}"))?;
+
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        Err(if !stderr.is_empty() { stderr } else { stdout })
+    }
+}
+
+fn split_path_parts(rel_path: &str) -> (String, String) {
+    let normalized = rel_path.replace('/', "\\");
+    match normalized.rsplit_once('\\') {
+        Some((dir, name)) => (name.to_string(), dir.to_string()),
+        None => (normalized, String::new()),
+    }
+}
+
+pub async fn get_repo_status(repo_path: &str) -> Result<RepoStatus, String> {
+    let out = run_git(repo_path, &["status", "--porcelain=v2", "--branch", "-uall"]).await?;
+
+    let mut branch = String::from("HEAD");
+    let mut upstream: Option<String> = None;
+    let mut ahead = 0u32;
+    let mut behind = 0u32;
+    let mut changes = Vec::new();
+
+    for line in out.lines() {
+        if let Some(rest) = line.strip_prefix("# branch.head ") {
+            branch = rest.trim().to_string();
+        } else if let Some(rest) = line.strip_prefix("# branch.upstream ") {
+            upstream = Some(rest.trim().to_string());
+        } else if let Some(rest) = line.strip_prefix("# branch.ab ") {
+            for part in rest.split_whitespace() {
+                if let Some(a) = part.strip_prefix('+') {
+                    ahead = a.parse().unwrap_or(0);
+                } else if let Some(b) = part.strip_prefix('-') {
+                    behind = b.parse().unwrap_or(0);
+                }
+            }
+        } else if let Some(rest) = line.strip_prefix("? ") {
+            let path = rest.trim().to_string();
+            let (name, dir) = split_path_parts(&path);
+            changes.push(FileChange {
+                path,
+                name,
+                dir,
+                status: "U".to_string(),
+                index_status: ".".to_string(),
+                work_status: "U".to_string(),
+                staged: false,
+                unstaged: true,
+            });
+        } else if line.starts_with("1 ") || line.starts_with("2 ") {
+            let parts: Vec<&str> = line.splitn(if line.starts_with("2 ") { 10 } else { 9 }, ' ').collect();
+            if parts.len() >= 9 {
+                let xy = parts[1];
+                let mut xy_chars = xy.chars();
+                let x = xy_chars.next().unwrap_or('.');
+                let y = xy_chars.next().unwrap_or('.');
+                let raw_path = if line.starts_with("2 ") && parts.len() >= 10 {
+                    parts[9].split('\t').next().unwrap_or(parts[9])
+                } else {
+                    parts[8]
+                };
+                let path = raw_path.to_string();
+                let (name, dir) = split_path_parts(&path);
+                let staged = x != '.';
+                let unstaged = y != '.';
+                let status_char = if y != '.' { y } else { x };
+                changes.push(FileChange {
+                    path,
+                    name,
+                    dir,
+                    status: status_char.to_string(),
+                    index_status: x.to_string(),
+                    work_status: y.to_string(),
+                    staged,
+                    unstaged,
+                });
+            }
+        }
+    }
+
+    let repo_name = Path::new(repo_path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Repository")
+        .to_string();
+
+    Ok(RepoStatus {
+        repo_path: repo_path.to_string(),
+        repo_name,
+        branch,
+        upstream,
+        ahead,
+        behind,
+        changes,
+    })
+}
+
+pub async fn stage_file(repo_path: &str, file_path: &str) -> Result<(), String> {
+    run_git(repo_path, &["add", "--", file_path]).await?;
+    Ok(())
+}
+
+pub async fn unstage_file(repo_path: &str, file_path: &str) -> Result<(), String> {
+    let res = run_git(repo_path, &["restore", "--staged", "--", file_path]).await;
+    if res.is_err() {
+        // 初回コミット前 (HEAD が無いリポジトリ) のフォールバック
+        run_git(repo_path, &["rm", "--cached", "--", file_path]).await?;
+    }
+    Ok(())
+}
+
+pub async fn stage_all(repo_path: &str) -> Result<(), String> {
+    run_git(repo_path, &["add", "-A"]).await?;
+    Ok(())
+}
+
+pub async fn unstage_all(repo_path: &str) -> Result<(), String> {
+    let res = run_git(repo_path, &["reset", "HEAD"]).await;
+    if res.is_err() {
+        run_git(repo_path, &["rm", "-r", "--cached", "."]).await?;
+    }
+    Ok(())
+}
+
+pub async fn discard_file(repo_path: &str, file_path: &str, is_untracked: bool) -> Result<(), String> {
+    if is_untracked {
+        run_git(repo_path, &["clean", "-fd", "--", file_path]).await?;
+    } else {
+        run_git(repo_path, &["checkout", "--", file_path]).await?;
+    }
+    Ok(())
+}
+
+pub async fn commit_changes(repo_path: &str, message: &str, amend: bool) -> Result<String, String> {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return Err("コミットメッセージを入力してください".to_string());
+    }
+    if amend {
+        run_git(repo_path, &["commit", "--amend", "-m", trimmed]).await
+    } else {
+        run_git(repo_path, &["commit", "-m", trimmed]).await
+    }
+}
+
+pub async fn fetch_repo(repo_path: &str) -> Result<String, String> {
+    run_git_noprompt(repo_path, &["fetch", "--prune"]).await
+}
+
+pub async fn stash_push(repo_path: &str) -> Result<String, String> {
+    run_git(repo_path, &["stash", "push", "--include-untracked", "-m", "SideGit: ブランチ切り替え前の退避"]).await
+}
+
+pub async fn get_commit_detail(repo_path: &str, hash: &str) -> Result<CommitDetail, String> {
+    let out = run_git(
+        repo_path,
+        &[
+            "show",
+            "-s",
+            "--date=format:%Y-%m-%d %H:%M",
+            "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%ad%x1f%s%x1f%b",
+            hash,
+        ],
+    )
+    .await?;
+    let fields: Vec<&str> = out.splitn(7, '\x1f').collect();
+    if fields.len() < 7 {
+        return Err("コミット情報を読み取れませんでした".to_string());
+    }
+    Ok(CommitDetail {
+        hash: fields[0].trim().to_string(),
+        short_hash: fields[1].to_string(),
+        author: fields[2].to_string(),
+        email: fields[3].to_string(),
+        date: fields[4].to_string(),
+        subject: fields[5].to_string(),
+        body: fields[6].trim().to_string(),
+    })
+}
+
+pub async fn push_repo(repo_path: &str) -> Result<String, String> {
+    run_git(repo_path, &["push"]).await
+}
+
+pub async fn pull_repo(repo_path: &str) -> Result<String, String> {
+    run_git(repo_path, &["pull"]).await
+}
+
+pub async fn list_branches(repo_path: &str) -> Result<Vec<BranchItem>, String> {
+    let local_out = run_git(repo_path, &["branch", "--format=%(HEAD)%x1f%(refname:short)"])
+        .await
+        .unwrap_or_default();
+    let remote_out = run_git(repo_path, &["branch", "-r", "--format=%(refname:short)"])
+        .await
+        .unwrap_or_default();
+
+    let mut branches = Vec::new();
+    let mut local_names = std::collections::HashSet::new();
+
+    for line in local_out.lines() {
+        let mut parts = line.split('\x1f');
+        let head = parts.next().unwrap_or("").trim();
+        let name = parts.next().unwrap_or("").trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        local_names.insert(name.clone());
+        branches.push(BranchItem {
+            name,
+            is_current: head == "*",
+            is_remote: false,
+        });
+    }
+
+    for line in remote_out.lines() {
+        let name = line.trim().to_string();
+        if name.is_empty() || name.ends_with("/HEAD") || !name.contains('/') {
+            continue;
+        }
+        // すでに同名ローカルブランチがあるリモートは重複表示を抑える
+        let short = name.split_once('/').map(|(_, rest)| rest).unwrap_or(&name);
+        if local_names.contains(short) {
+            continue;
+        }
+        branches.push(BranchItem {
+            name,
+            is_current: false,
+            is_remote: true,
+        });
+    }
+
+    Ok(branches)
+}
+
+pub async fn checkout_branch(
+    repo_path: &str,
+    branch_name: &str,
+    is_remote: bool,
+) -> Result<String, String> {
+    if is_remote {
+        run_git(repo_path, &["checkout", "--track", branch_name]).await
+    } else {
+        run_git(repo_path, &["checkout", branch_name]).await
+    }
+}
+
+pub async fn create_branch(repo_path: &str, new_branch_name: &str) -> Result<String, String> {
+    let trimmed = new_branch_name.trim();
+    if trimmed.is_empty() {
+        return Err("ブランチ名を入力してください".to_string());
+    }
+    run_git(repo_path, &["checkout", "-b", trimmed]).await
+}
+
+fn parse_refs(raw: &str) -> Vec<RefBadge> {
+    let mut badges = Vec::new();
+    for token in raw.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if let Some(head_target) = token.strip_prefix("HEAD -> ") {
+            badges.push(RefBadge {
+                label: head_target.to_string(),
+                kind: "head".to_string(),
+            });
+        } else if token == "HEAD" {
+            badges.push(RefBadge {
+                label: "HEAD".to_string(),
+                kind: "head".to_string(),
+            });
+        } else if let Some(tag) = token.strip_prefix("tag: ") {
+            badges.push(RefBadge {
+                label: tag.to_string(),
+                kind: "tag".to_string(),
+            });
+        } else if token.contains('/') {
+            if token.ends_with("/HEAD") {
+                continue;
+            }
+            badges.push(RefBadge {
+                label: token.to_string(),
+                kind: "remote".to_string(),
+            });
+        } else {
+            badges.push(RefBadge {
+                label: token.to_string(),
+                kind: "local".to_string(),
+            });
+        }
+    }
+    badges
+}
+
+pub async fn get_commit_log(repo_path: &str, limit: usize) -> Result<Vec<CommitItem>, String> {
+    let limit_str = limit.to_string();
+    let format = "%H%x1f%h%x1f%P%x1f%D%x1f%s%x1f%an%x1f%ar%x1f%at";
+    let out = run_git(
+        repo_path,
+        &["log", "-n", &limit_str, "--all", "--topo-order", &format!("--format={format}")],
+    )
+    .await
+    .unwrap_or_default();
+
+    let mut commits = Vec::new();
+    // 簡易レーン割り当て (SVG グラフ描画用)
+    let mut lanes: Vec<Option<String>> = Vec::new();
+    let mut hash_to_lane: HashMap<String, usize> = HashMap::new();
+
+    for line in out.lines() {
+        let fields: Vec<&str> = line.split('\x1f').collect();
+        if fields.len() < 8 {
+            continue;
+        }
+        let hash = fields[0].to_string();
+        let short_hash = fields[1].to_string();
+        let parents: Vec<String> = fields[2]
+            .split_whitespace()
+            .map(|s| s.to_string())
+            .collect();
+        let refs = parse_refs(fields[3]);
+        let subject = fields[4].to_string();
+        let author = fields[5].to_string();
+        let date = fields[6].to_string();
+        let timestamp: i64 = fields[7].trim().parse().unwrap_or(0);
+
+        let lane = if let Some(idx) = lanes.iter().position(|slot| slot.as_deref() == Some(hash.as_str())) {
+            idx
+        } else if let Some(empty_idx) = lanes.iter().position(|slot| slot.is_none()) {
+            lanes[empty_idx] = Some(hash.clone());
+            empty_idx
+        } else {
+            lanes.push(Some(hash.clone()));
+            lanes.len() - 1
+        };
+
+        hash_to_lane.insert(hash.clone(), lane);
+
+        // 同じハッシュを指している重複レーンを閉じる
+        for (i, slot) in lanes.iter_mut().enumerate() {
+            if i != lane && slot.as_deref() == Some(hash.as_str()) {
+                *slot = None;
+            }
+        }
+
+        let active_lanes: Vec<usize> = lanes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| if s.is_some() { Some(i) } else { None })
+            .collect();
+
+        let mut parent_lanes = Vec::new();
+        if parents.is_empty() {
+            lanes[lane] = None;
+        } else {
+            for (p_idx, parent) in parents.iter().enumerate() {
+                if p_idx == 0 {
+                    if let Some(existing) = lanes.iter().position(|slot| slot.as_deref() == Some(parent.as_str())) {
+                        lanes[lane] = None;
+                        parent_lanes.push(existing);
+                    } else {
+                        lanes[lane] = Some(parent.clone());
+                        parent_lanes.push(lane);
+                    }
+                } else if let Some(existing) = lanes.iter().position(|slot| slot.as_deref() == Some(parent.as_str())) {
+                    parent_lanes.push(existing);
+                } else if let Some(empty_idx) = lanes.iter().position(|slot| slot.is_none()) {
+                    lanes[empty_idx] = Some(parent.clone());
+                    parent_lanes.push(empty_idx);
+                } else {
+                    lanes.push(Some(parent.clone()));
+                    parent_lanes.push(lanes.len() - 1);
+                }
+            }
+        }
+
+        commits.push(CommitItem {
+            hash,
+            short_hash,
+            parents,
+            refs,
+            subject,
+            author,
+            date,
+            timestamp,
+            lane,
+            parent_lanes,
+            active_lanes,
+        });
+    }
+
+    Ok(commits)
+}
+
+pub async fn get_commit_files(repo_path: &str, hash: &str) -> Result<Vec<CommitFile>, String> {
+    let out = run_git(
+        repo_path,
+        &["show", "-m", "--first-parent", "--name-status", "--format=", hash],
+    )
+    .await?;
+
+    let mut files = Vec::new();
+    for line in out.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = trimmed.split('\t').collect();
+        if parts.len() >= 2 {
+            let status_code = parts[0].chars().next().unwrap_or('M').to_string();
+            let path = if parts.len() >= 3 { parts[2] } else { parts[1] }.to_string();
+            let (name, dir) = split_path_parts(&path);
+            files.push(CommitFile {
+                path,
+                name,
+                dir,
+                status: status_code,
+            });
+        }
+    }
+    Ok(files)
+}
+
+fn parse_unified_diff(title: String, raw_diff: &str) -> DiffResult {
+    let mut additions = 0u32;
+    let mut deletions = 0u32;
+    let mut is_binary = false;
+    let mut hunks: Vec<DiffHunk> = Vec::new();
+    let mut current_hunk: Option<DiffHunk> = None;
+    let mut old_ln = 0u32;
+    let mut new_ln = 0u32;
+
+    for line in raw_diff.lines() {
+        if line.starts_with("Binary files ") || line.starts_with("GIT binary patch") {
+            is_binary = true;
+            continue;
+        }
+        if line.starts_with("@@ ") {
+            if let Some(h) = current_hunk.take() {
+                hunks.push(h);
+            }
+            // @@ -old_start,old_count +new_start,new_count @@
+            let header_parts: Vec<&str> = line.split_whitespace().collect();
+            if header_parts.len() >= 3 {
+                old_ln = header_parts[1]
+                    .trim_start_matches('-')
+                    .split(',')
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(1);
+                new_ln = header_parts[2]
+                    .trim_start_matches('+')
+                    .split(',')
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(1);
+            }
+            current_hunk = Some(DiffHunk {
+                header: line.to_string(),
+                lines: Vec::new(),
+            });
+            continue;
+        }
+
+        if let Some(hunk) = current_hunk.as_mut() {
+            if let Some(content) = line.strip_prefix('+') {
+                additions += 1;
+                hunk.lines.push(DiffLine {
+                    kind: "add".to_string(),
+                    old_line: None,
+                    new_line: Some(new_ln),
+                    text: content.to_string(),
+                });
+                new_ln += 1;
+            } else if let Some(content) = line.strip_prefix('-') {
+                deletions += 1;
+                hunk.lines.push(DiffLine {
+                    kind: "del".to_string(),
+                    old_line: Some(old_ln),
+                    new_line: None,
+                    text: content.to_string(),
+                });
+                old_ln += 1;
+            } else if let Some(content) = line.strip_prefix(' ') {
+                hunk.lines.push(DiffLine {
+                    kind: "ctx".to_string(),
+                    old_line: Some(old_ln),
+                    new_line: Some(new_ln),
+                    text: content.to_string(),
+                });
+                old_ln += 1;
+                new_ln += 1;
+            }
+        }
+    }
+
+    if let Some(h) = current_hunk.take() {
+        hunks.push(h);
+    }
+
+    DiffResult {
+        title,
+        additions,
+        deletions,
+        is_binary,
+        hunks,
+    }
+}
+
+pub async fn get_working_diff(
+    repo_path: &str,
+    file_path: &str,
+    staged: bool,
+    is_untracked: bool,
+) -> Result<DiffResult, String> {
+    if is_untracked {
+        let full_path = Path::new(repo_path).join(file_path);
+        let bytes = tokio::fs::read(&full_path)
+            .await
+            .map_err(|e| format!("ファイルの読み込みに失敗しました: {e}"))?;
+
+        if bytes.iter().take(8000).any(|&b| b == 0) {
+            return Ok(DiffResult {
+                title: file_path.to_string(),
+                additions: 0,
+                deletions: 0,
+                is_binary: true,
+                hunks: Vec::new(),
+            });
+        }
+
+        let content = String::from_utf8_lossy(&bytes);
+        let mut lines = Vec::new();
+        for (i, l) in content.lines().take(1500).enumerate() {
+            lines.push(DiffLine {
+                kind: "add".to_string(),
+                old_line: None,
+                new_line: Some((i + 1) as u32),
+                text: l.to_string(),
+            });
+        }
+        let additions = lines.len() as u32;
+        return Ok(DiffResult {
+            title: file_path.to_string(),
+            additions,
+            deletions: 0,
+            is_binary: false,
+            hunks: vec![DiffHunk {
+                header: format!("@@ -0,0 +1,{additions} @@ (新規ファイル)"),
+                lines,
+            }],
+        });
+    }
+
+    let raw = if staged {
+        let staged_diff = run_git(repo_path, &["diff", "--cached", "--", file_path]).await?;
+        if staged_diff.trim().is_empty() {
+            run_git(repo_path, &["diff", "--", file_path]).await?
+        } else {
+            staged_diff
+        }
+    } else {
+        let wt_diff = run_git(repo_path, &["diff", "--", file_path]).await?;
+        if wt_diff.trim().is_empty() {
+            run_git(repo_path, &["diff", "--cached", "--", file_path]).await?
+        } else {
+            wt_diff
+        }
+    };
+
+    Ok(parse_unified_diff(file_path.to_string(), &raw))
+}
+
+pub async fn get_commit_file_diff(
+    repo_path: &str,
+    hash: &str,
+    file_path: &str,
+) -> Result<DiffResult, String> {
+    let raw = run_git(
+        repo_path,
+        &["show", "-m", "--first-parent", "--format=", hash, "--", file_path],
+    )
+    .await?;
+
+    let short = &hash[..hash.len().min(7)];
+    Ok(parse_unified_diff(format!("{short} · {file_path}"), &raw))
+}

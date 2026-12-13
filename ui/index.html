@@ -1,0 +1,2141 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SideGit</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="is-mini">
+  <!-- Edge-Docked Handle -->
+  <button id="dockHandle" class="dock-handle" type="button" title="クリックで SideGit を開く">
+    <svg class="codicon dock-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9.8 4L5.8 8l4 4"/>
+    </svg>
+    <span id="dockBadge" class="dock-badge" title="未コミットの変更"></span>
+    <span id="dockAhead" class="dock-badge ahead" title="Push 待ちのコミット"></span>
+    <span id="dockBehind" class="dock-badge behind" title="Pull できるコミット"></span>
+  </button>
+
+  <div class="app">
+    <!-- Titlebar (drag-region only on spacer so buttons always click cleanly) -->
+    <header class="titlebar">
+      <div class="titlebar-left">
+        <select id="repoSelect" class="repo-select" title="リポジトリを切り替え"></select>
+        <button id="btnOpenRepo" class="icon-btn" type="button" title="リポジトリフォルダを追加">
+          <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+            <path d="M8 3.2v9.6M3.2 8h9.6"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="titlebar-spacer" data-tauri-drag-region></div>
+
+      <div class="titlebar-right">
+        <button id="btnPin" class="icon-btn active" type="button" title="常に最前面に表示 (Always on Top)">
+          <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9.8 2.4l3.8 3.8-1.1 1.1-.8-.2-2.2 2.2.3 1.9-1 1-2.5-2.5-3.4 3.4-.5-.5 3.4-3.4-2.5-2.5 1-1 1.9.3 2.2-2.2-.2-.8 1.6-1.6z"/>
+          </svg>
+        </button>
+        <button id="btnToggleDiff" class="icon-btn" type="button" title="Diff パネルを開閉">
+          <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round">
+            <rect x="2" y="2.5" width="12" height="11" rx="1.5"/>
+            <path d="M6.5 2.5v11"/>
+          </svg>
+        </button>
+        <button id="btnDock" class="icon-btn" type="button" title="画面端にタブとして隠す">
+          <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4.5 4L8.5 8l-4 4"/>
+            <path d="M11.8 3.2v9.6"/>
+          </svg>
+        </button>
+        <div class="menu-wrap">
+          <button id="btnMenu" class="icon-btn" type="button" title="メニュー" aria-haspopup="true">
+            <svg class="codicon" viewBox="0 0 16 16" fill="currentColor">
+              <circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/>
+            </svg>
+          </button>
+          <div id="appMenu" class="popover app-menu" role="menu">
+            <button class="menu-item" type="button" role="menuitemcheckbox" id="menuAutoFetch">
+              <span class="menu-check"></span><span>自動 fetch (5分ごと)</span>
+            </button>
+            <div class="menu-sep"></div>
+            <button class="menu-item" type="button" role="menuitem" id="menuPalette">
+              <span class="menu-check"></span><span>コマンドパレット</span><kbd>Ctrl+K</kbd>
+            </button>
+            <button class="menu-item" type="button" role="menuitem" id="menuShortcuts">
+              <span class="menu-check"></span><span>キーボードショートカット</span>
+            </button>
+            <button class="menu-item" type="button" role="menuitem" id="menuRemoveRepo">
+              <span class="menu-check"></span><span>このリポジトリを一覧から外す</span>
+            </button>
+            <div class="menu-sep"></div>
+            <button class="menu-item danger" type="button" role="menuitem" id="menuQuit">
+              <span class="menu-check"></span><span>SideGit を終了</span>
+            </button>
+          </div>
+        </div>
+        <button id="btnHide" class="icon-btn" type="button" title="トレイに格納 (終了は … メニューから)">
+          <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+            <path d="M4 4l8 8M12 4l-8 8"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Branch & Sync Bar -->
+    <div class="syncbar">
+      <div class="branch-picker-wrap">
+        <button id="btnBranchPicker" class="branch-trigger" type="button" title="ブランチを切り替え / 新規作成" aria-haspopup="true">
+          <svg class="codicon branch-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+            <circle cx="5" cy="3.5" r="1.6"/>
+            <circle cx="5" cy="12.5" r="1.6"/>
+            <circle cx="11.5" cy="5" r="1.6"/>
+            <path d="M5 5.2v5.6M11.5 6.7c0 2.5-6.5 1.6-6.5 4.2"/>
+          </svg>
+          <span id="branchName" class="branch-name">main</span>
+          <svg class="codicon branch-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4.5 6.2L8 9.8l3.5-3.6"/>
+          </svg>
+        </button>
+
+        <!-- Branch Popover -->
+        <div id="branchPopover" class="popover branch-popover">
+          <div class="branch-create-row">
+            <input id="branchFilter" class="branch-create-input" type="text" placeholder="ブランチを検索 / 新規作成" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="branch-help">Enter: 一致するブランチへ切り替え、なければ作成</div>
+          <div id="branchList" class="branch-list"></div>
+        </div>
+      </div>
+      <div class="sync-btns">
+        <button id="btnFetch" class="btn-subtle fetch-btn" type="button" title="git fetch (リモートの最新状態を取得)">
+          <span class="spinner"></span>
+          <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4.5 11.5a3 3 0 0 1-.4-6 4 4 0 0 1 7.7.9 2.6 2.6 0 0 1-.3 5.1"/>
+            <path d="M8 7.5v5.5M6.2 11.3L8 13l1.8-1.7"/>
+          </svg>
+          <span id="fetchAge" class="fetch-age">fetch</span>
+        </button>
+        <button id="btnRefresh" class="btn-subtle icon-only" type="button" title="再読み込み (F5)">
+          <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M13.2 8a5.2 5.2 0 1 1-1.3-3.4"/>
+            <path d="M13.2 2.8v2.7h-2.7"/>
+          </svg>
+        </button>
+        <button id="btnPull" class="btn-subtle" type="button" title="git pull">
+          <span class="spinner"></span>
+          <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8 3v9.5M4.5 9.2L8 12.8l3.5-3.6"/>
+          </svg>
+          <span id="pullLabel">Pull</span>
+        </button>
+        <button id="btnPush" class="btn-push" type="button" title="git push">
+          <span class="spinner"></span>
+          <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8 13V3.5M4.5 6.8L8 3.2l3.5 3.6"/>
+          </svg>
+          <span id="pushLabel">Push</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Main Split Workspace -->
+    <div class="workspace">
+      <aside class="sidebar" id="sidebar">
+        <!-- Commit Box -->
+        <section class="panel commit-panel" id="commitPanel">
+          <textarea id="commitMessage" class="commit-input" rows="2" placeholder="コミットメッセージ (Ctrl+Enter でコミット)" spellcheck="false"></textarea>
+          <div class="commit-meta">
+            <label class="amend-toggle" title="直前のコミットにステージ中の変更とメッセージをまとめ直します (git commit --amend)">
+              <input id="chkAmend" type="checkbox">
+              <span>直前のコミットを修正</span>
+            </label>
+            <span id="commitCounter" class="commit-counter" title="1行目の文字数 (50字以内を推奨)">0/50</span>
+          </div>
+          <button id="btnCommit" class="btn-commit" type="button" disabled>
+            <span class="spinner"></span>
+            <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3.2 8.4l3.1 3.1 6.5-6.8"/>
+            </svg>
+            <span id="commitLabel">コミット</span>
+          </button>
+          <div id="commitHint" class="commit-hint"></div>
+        </section>
+
+        <!-- Working Changes (staged / unstaged groups) -->
+        <section class="panel changes-panel" id="changesPanel">
+          <div id="changesList" class="changes-list"></div>
+        </section>
+
+        <div id="splitter" class="splitter" role="separator" aria-orientation="horizontal" title="ドラッグで高さを変更 (ダブルクリックで元に戻す)"></div>
+
+        <!-- Commit Graph & Log -->
+        <section class="panel graph-panel">
+          <div class="panel-header">
+            <span class="panel-title">履歴</span>
+            <div class="log-search-wrap">
+              <input id="logSearch" class="log-search" type="text" placeholder="件名・ハッシュ・作成者で絞り込み" autocomplete="off" spellcheck="false">
+              <button id="btnLogSearch" class="icon-btn small" type="button" title="履歴を検索">
+                <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+                  <circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2L13.5 13.5"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div id="graphList" class="graph-list" role="list"></div>
+        </section>
+      </aside>
+
+      <!-- Diff viewer (browser preview only; Tauri uses a separate window) -->
+      <main class="diff-pane" id="diffPane">
+        <iframe id="diffFrame" class="diff-frame" title="Diff"></iframe>
+      </main>
+    </div>
+
+    <!-- Drop overlay -->
+    <div id="dropOverlay" class="drop-overlay">
+      <div class="drop-box">フォルダをドロップしてリポジトリを追加</div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div id="toast" class="toast" role="status" aria-live="polite">
+      <span id="toastMsg" class="toast-msg"></span>
+      <div class="toast-actions">
+        <button id="toastCopy" class="toast-btn" type="button">コピー</button>
+        <button id="toastClose" class="toast-btn" type="button" aria-label="閉じる">×</button>
+      </div>
+    </div>
+
+    <!-- Modal dialog -->
+    <div id="modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal">
+        <div id="modalTitle" class="modal-title"></div>
+        <div id="modalMessage" class="modal-message"></div>
+        <div id="modalButtons" class="modal-buttons"></div>
+      </div>
+    </div>
+
+    <!-- Command palette -->
+    <div id="palette" class="palette-backdrop">
+      <div class="palette" role="dialog" aria-label="コマンドパレット">
+        <input id="paletteInput" class="palette-input" type="text" placeholder="リポジトリ・ブランチ・コマンドを検索" autocomplete="off" spellcheck="false">
+        <div id="paletteList" class="palette-list" role="listbox"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="diff-render.js"></script>
+  <script>
+(() => {
+const { escapeHtml, loadSettings, saveSettings } = window.SideGitDiff;
+
+function getInvoke() {
+  if (window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === 'function') {
+    return window.__TAURI__.core.invoke;
+  }
+  if (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === 'function') {
+    return window.__TAURI_INTERNALS__.invoke;
+  }
+  return null;
+}
+
+function getListen() {
+  if (window.__TAURI__ && window.__TAURI__.event && typeof window.__TAURI__.event.listen === 'function') {
+    return window.__TAURI__.event.listen;
+  }
+  return null;
+}
+
+const isTauri = Boolean(getInvoke());
+const listen = (ev, cb) => {
+  const fn = getListen();
+  if (!fn) return Promise.resolve();
+  return fn(ev, cb);
+};
+
+const $ = (id) => document.getElementById(id);
+const LANE_COLORS = ['#58a6ff', '#a371f7', '#d29922', '#3fb950', '#f778ba'];
+const STORAGE_KEY = 'sidegit.repos.v1';
+const LOG_PAGE = 60;
+const AUTO_FETCH_MS = 5 * 60 * 1000;
+
+const STATUS_LABELS = { M: '変更', A: '追加', D: '削除', R: '名前変更', C: 'コピー', U: '未追跡', T: '種別変更' };
+
+const state = {
+  repos: [],
+  currentRepo: '',
+  status: null,
+  commits: [],
+  logLimit: LOG_PAGE,
+  logFilter: '',
+  expandedCommitHash: null,
+  commitFilesCache: new Map(), // hash -> CommitFile[]
+  commitDetailCache: new Map(), // hash -> CommitDetail
+  selectedDiffKey: null,
+  currentDiff: null,
+  isExpanded: false,
+  isDocked: false,
+  isPinned: true,
+  branchMenuOpen: false,
+  branches: [],
+  lastFetch: new Map(), // repo -> timestamp(ms)
+  busy: new Set(),
+};
+
+// ---------------------------------------------------------------------------
+// Demo backend for direct browser preview (when opened outside Tauri)
+// ---------------------------------------------------------------------------
+const NOW = Math.floor(Date.now() / 1000);
+const DEMO = {
+  status: {
+    repoPath: 'C:\\work\\ERPDesign',
+    repoName: 'ERPDesign (Preview)',
+    branch: 'main',
+    upstream: 'origin/main',
+    ahead: 2,
+    behind: 1,
+    changes: [
+      { path: 'docs/uiux_redesign_infographic.html', name: 'uiux_redesign_infographic.html', dir: 'docs', indexStatus: 'A', workStatus: '.' },
+      { path: 'mock/index.html', name: 'index.html', dir: 'mock', indexStatus: 'M', workStatus: 'M' },
+      { path: 'mock/js/theme.js', name: 'theme.js', dir: 'mock\\js', indexStatus: '.', workStatus: 'M' },
+      { path: 'notes/todo.md', name: 'todo.md', dir: 'notes', indexStatus: '.', workStatus: 'U' },
+    ],
+  },
+  commits: [
+    { hash: 'a91f3c2001', shortHash: 'a91f3c2', parents: ['7c40b18002'], refs: [{ label: 'main', kind: 'head' }], subject: 'fix: 保存先から消えた ID の版を忘れず再採番する', author: 'dev', timestamp: NOW - 720, lane: 0, parentLanes: [0], activeLanes: [0] },
+    { hash: '7c40b18002', shortHash: '7c40b18', parents: ['5e88d04003'], refs: [{ label: 'origin/main', kind: 'remote' }], subject: 'feat: サブプロセスの流れを図の上で編集し、使いやすく改善', author: 'dev', timestamp: NOW - 3600, lane: 0, parentLanes: [0], activeLanes: [0] },
+    { hash: '5e88d04003', shortHash: '5e88d04', parents: [], refs: [{ label: 'v0.1.0', kind: 'tag' }], subject: 'feat: プロセスを 3 段 (全体・流れ・サブ) に整理', author: 'dev', timestamp: NOW - 3 * 86400, lane: 0, parentLanes: [], activeLanes: [0] },
+  ],
+  commitFiles: {
+    a91f3c2001: [{ path: 'src/storage/id_manager.rs', name: 'id_manager.rs', dir: 'src\\storage', status: 'M' }],
+    '7c40b18002': [
+      { path: 'mock/css/process.css', name: 'process.css', dir: 'mock\\css', status: 'M' },
+      { path: 'mock/js/process.js', name: 'process.js', dir: 'mock\\js', status: 'M' },
+    ],
+    '5e88d04003': [{ path: 'docs/process_hierarchy.md', name: 'process_hierarchy.md', dir: 'docs', status: 'A' }],
+  },
+  branches: [
+    { name: 'main', isCurrent: true, isRemote: false },
+    { name: 'feat/ui-refresh', isCurrent: false, isRemote: false },
+    { name: 'origin/develop', isCurrent: false, isRemote: true },
+  ],
+};
+
+function demoDiff(title) {
+  return {
+    title,
+    additions: 3,
+    deletions: 2,
+    isBinary: false,
+    hunks: [
+      {
+        header: '@@ -12,5 +12,6 @@ export function applyTheme(mode) {',
+        lines: [
+          { kind: 'ctx', oldLine: 12, newLine: 12, text: '  const root = document.documentElement;' },
+          { kind: 'del', oldLine: 13, newLine: null, text: '  root.style.background = "#111";' },
+          { kind: 'del', oldLine: 14, newLine: null, text: '  root.dataset.mode = "dark";' },
+          { kind: 'add', oldLine: null, newLine: 13, text: '  root.style.background = "#0d1117";' },
+          { kind: 'add', oldLine: null, newLine: 14, text: '  root.dataset.mode = mode;' },
+          { kind: 'add', oldLine: null, newLine: 15, text: '  localStorage.setItem("theme", mode);' },
+          { kind: 'ctx', oldLine: 15, newLine: 16, text: '}' },
+        ],
+      },
+      {
+        header: '@@ -40,3 +41,3 @@ function init() {',
+        lines: [
+          { kind: 'ctx', oldLine: 40, newLine: 41, text: 'function init() {' },
+          { kind: 'del', oldLine: 41, newLine: null, text: '  applyTheme("dark");' },
+          { kind: 'add', oldLine: null, newLine: 42, text: '  applyTheme(localStorage.getItem("theme") || "dark");' },
+          { kind: 'ctx', oldLine: 42, newLine: 43, text: '}' },
+        ],
+      },
+    ],
+  };
+}
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function demoInvoke(cmd, args = {}) {
+  const s = DEMO.status;
+  const find = (p) => s.changes.find((c) => c.path === p);
+  switch (cmd) {
+    case 'get_repo_status':
+      return JSON.parse(JSON.stringify(s));
+    case 'get_commit_log':
+      return DEMO.commits.slice(0, args.limit || LOG_PAGE);
+    case 'get_commit_files':
+      return DEMO.commitFiles[args.hash] || [];
+    case 'get_commit_detail': {
+      const c = DEMO.commits.find((x) => x.hash === args.hash) || DEMO.commits[0];
+      return { hash: c.hash, shortHash: c.shortHash, author: c.author, email: 'dev@example.com', date: new Date(c.timestamp * 1000).toLocaleString('ja-JP'), subject: c.subject, body: 'プレビュー用のコミット本文です。' };
+    }
+    case 'stage_file': {
+      const c = find(args.filePath);
+      if (c && c.workStatus !== '.') { c.indexStatus = c.workStatus === 'U' ? 'A' : c.workStatus; c.workStatus = '.'; }
+      return null;
+    }
+    case 'unstage_file': {
+      const c = find(args.filePath);
+      if (c && c.indexStatus !== '.') {
+        if (c.workStatus === '.') c.workStatus = c.indexStatus === 'A' ? 'U' : c.indexStatus;
+        c.indexStatus = '.';
+      }
+      return null;
+    }
+    case 'stage_all':
+      s.changes.forEach((c) => { if (c.workStatus !== '.') { c.indexStatus = c.workStatus === 'U' ? 'A' : c.workStatus; c.workStatus = '.'; } });
+      return null;
+    case 'unstage_all':
+      s.changes.forEach((c) => { if (c.indexStatus !== '.') { if (c.workStatus === '.') c.workStatus = c.indexStatus === 'A' ? 'U' : c.indexStatus; c.indexStatus = '.'; } });
+      return null;
+    case 'discard_file': {
+      const c = find(args.filePath);
+      if (c) c.workStatus = '.';
+      s.changes = s.changes.filter((x) => x.indexStatus !== '.' || x.workStatus !== '.');
+      return null;
+    }
+    case 'commit_changes': {
+      await wait(400);
+      s.changes.forEach((c) => { c.indexStatus = '.'; });
+      s.changes = s.changes.filter((x) => x.workStatus !== '.');
+      const hash = Math.random().toString(16).slice(2, 12);
+      if (args.amend) DEMO.commits.shift();
+      DEMO.commits.unshift({ hash, shortHash: hash.slice(0, 7), parents: [DEMO.commits[0].hash], refs: [{ label: s.branch, kind: 'head' }], subject: args.message.split('\n')[0], author: 'dev', timestamp: Math.floor(Date.now() / 1000), lane: 0, parentLanes: [0], activeLanes: [0] });
+      DEMO.commits[1].refs = DEMO.commits[1].refs.filter((r) => r.kind !== 'head');
+      if (!args.amend) s.ahead += 1;
+      return '';
+    }
+    case 'push_repo': await wait(900); s.ahead = 0; return '';
+    case 'pull_repo': await wait(900); s.behind = 0; return '';
+    case 'fetch_repo': await wait(700); return '';
+    case 'list_branches': return DEMO.branches.map((b) => ({ ...b, isCurrent: b.name === s.branch }));
+    case 'checkout_branch': s.branch = args.branchName.replace(/^origin\//, ''); if (!DEMO.branches.some((b) => b.name === s.branch)) DEMO.branches.push({ name: s.branch, isCurrent: false, isRemote: false }); return '';
+    case 'create_branch': s.branch = args.newBranchName; DEMO.branches.push({ name: s.branch, isCurrent: false, isRemote: false }); return '';
+    case 'stash_push': s.changes = []; return '';
+    case 'get_working_diff': return demoDiff(args.filePath);
+    case 'get_commit_file_diff': return demoDiff(`${args.hash.slice(0, 7)} · ${args.filePath}`);
+    case 'pick_repo_folder':
+      showToast('Tauri アプリとして起動するとフォルダ選択ダイアログが開きます');
+      return null;
+    default:
+      return null;
+  }
+}
+
+const invoke = (cmd, args) => {
+  const fn = getInvoke();
+  if (!fn) return demoInvoke(cmd, args);
+  return fn(cmd, args);
+};
+
+const hasRepo = () => !isTauri || Boolean(state.currentRepo);
+
+// ---------------------------------------------------------------------------
+// Utilities
+// ---------------------------------------------------------------------------
+function basename(p) {
+  const parts = String(p).replace(/\//g, '\\').split('\\').filter(Boolean);
+  return parts[parts.length - 1] || p;
+}
+
+function relTime(tsSec) {
+  if (!tsSec) return '';
+  const diff = Math.max(0, Date.now() / 1000 - tsSec);
+  if (diff < 60) return 'たった今';
+  if (diff < 3600) return `${Math.floor(diff / 60)}分前`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}時間前`;
+  if (diff < 86400 * 30) return `${Math.floor(diff / 86400)}日前`;
+  const d = new Date(tsSec * 1000);
+  return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+}
+
+function setBusy(btn, busy) {
+  if (!btn) return;
+  btn.classList.toggle('busy', busy);
+  btn.disabled = busy;
+  btn.setAttribute('aria-busy', busy ? 'true' : 'false');
+}
+
+async function runBusy(key, btn, fn) {
+  if (state.busy.has(key)) return;
+  state.busy.add(key);
+  setBusy(btn, true);
+  try {
+    return await fn();
+  } finally {
+    state.busy.delete(key);
+    setBusy(btn, false);
+    updateCommitState();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Toast (errors stay until closed and can be copied)
+// ---------------------------------------------------------------------------
+let toastTimer = null;
+let toastDetail = '';
+function showToast(msg, type = 'info', detail = '') {
+  const el = $('toast');
+  $('toastMsg').textContent = msg;
+  toastDetail = detail || msg;
+  el.className = `toast show ${type}`;
+  clearTimeout(toastTimer);
+  if (type !== 'error') {
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+  }
+}
+
+function hideToast() {
+  clearTimeout(toastTimer);
+  $('toast').classList.remove('show');
+}
+
+function showError(err, prefix = '') {
+  const text = String(err && err.message ? err.message : err);
+  showToast(prefix ? `${prefix}: ${text}` : text, 'error');
+}
+
+// ---------------------------------------------------------------------------
+// Modal (returns the chosen button value, or null when cancelled)
+// ---------------------------------------------------------------------------
+let modalResolve = null;
+function askChoice({ title, message, buttons }) {
+  return new Promise((resolve) => {
+    if (modalResolve) modalResolve(null);
+    modalResolve = resolve;
+    $('modalTitle').textContent = title;
+    $('modalMessage').textContent = message || '';
+    const box = $('modalButtons');
+    box.innerHTML = '';
+    let focusBtn = null;
+    buttons.forEach((b) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `modal-btn ${b.kind || ''}`;
+      btn.textContent = b.label;
+      btn.addEventListener('click', () => closeModal(b.value));
+      box.appendChild(btn);
+      if (b.autofocus) focusBtn = btn;
+    });
+    $('modal').classList.add('open');
+    (focusBtn || box.lastElementChild).focus();
+  });
+}
+
+function closeModal(value) {
+  $('modal').classList.remove('open');
+  const r = modalResolve;
+  modalResolve = null;
+  if (r) r(value);
+}
+
+const isModalOpen = () => $('modal').classList.contains('open');
+
+// ---------------------------------------------------------------------------
+// Repositories
+// ---------------------------------------------------------------------------
+function loadSavedRepos() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(parsed)) state.repos = parsed;
+  } catch {
+    state.repos = [];
+  }
+}
+
+function saveRepos() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state.repos));
+}
+
+function renderRepoSelect() {
+  const sel = $('repoSelect');
+  sel.innerHTML = '';
+  const empty = isTauri && state.repos.length === 0;
+  sel.classList.toggle('hidden', empty);
+  if (!isTauri && state.repos.length === 0) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'ERPDesign (Preview)';
+    sel.appendChild(opt);
+    return;
+  }
+  state.repos.forEach((p) => {
+    const opt = document.createElement('option');
+    opt.value = p;
+    opt.textContent = basename(p);
+    opt.title = p;
+    if (p === state.currentRepo) opt.selected = true;
+    sel.appendChild(opt);
+  });
+  sel.title = state.currentRepo ? `${state.currentRepo}\n(クリックで切り替え)` : 'リポジトリを切り替え';
+}
+
+async function selectRepo(path) {
+  state.currentRepo = path;
+  state.expandedCommitHash = null;
+  state.commitFilesCache.clear();
+  state.commitDetailCache.clear();
+  state.selectedDiffKey = null;
+  state.currentDiff = null;
+  state.logLimit = LOG_PAGE;
+  renderRepoSelect();
+
+  if (isTauri && path) {
+    try {
+      await invoke('watch_repo', { repoPath: path });
+    } catch (err) {
+      console.warn('watch_repo failed:', err);
+    }
+  }
+  await refreshAll();
+  if (hasRepo() && loadSettings().autoFetch) doFetch(true);
+}
+
+async function addRepo(path) {
+  if (!path) return;
+  if (isTauri) {
+    try {
+      await invoke('get_repo_status', { repoPath: path });
+    } catch (err) {
+      showToast(`Git リポジトリとして開けませんでした: ${basename(path)}`, 'error', String(err));
+      return;
+    }
+  }
+  if (!state.repos.includes(path)) {
+    state.repos.unshift(path);
+    saveRepos();
+  }
+  await selectRepo(path);
+}
+
+async function handleOpenRepo() {
+  try {
+    const selected = await invoke('pick_repo_folder');
+    if (typeof selected === 'string' && selected) await addRepo(selected);
+  } catch (err) {
+    showError(err);
+  }
+}
+
+async function handleRemoveRepo() {
+  if (!state.currentRepo) {
+    showToast('一覧から外すリポジトリがありません');
+    return;
+  }
+  const name = basename(state.currentRepo);
+  const ok = await askChoice({
+    title: `「${name}」を一覧から外しますか?`,
+    message: 'SideGit の一覧から外すだけで、フォルダやファイルは削除しません。',
+    buttons: [
+      { label: 'キャンセル', value: null },
+      { label: '一覧から外す', value: true, kind: 'primary', autofocus: true },
+    ],
+  });
+  if (!ok) return;
+  state.repos = state.repos.filter((p) => p !== state.currentRepo);
+  saveRepos();
+  await selectRepo(state.repos[0] || '');
+  showToast(`${name} を一覧から外しました`);
+}
+
+// ---------------------------------------------------------------------------
+// Refresh & render
+// ---------------------------------------------------------------------------
+function normalizeChanges(changes) {
+  return (changes || []).map((c) => {
+    const indexStatus = c.indexStatus !== undefined ? c.indexStatus : (c.staged ? c.status : '.');
+    const workStatus = c.workStatus !== undefined ? c.workStatus : (c.unstaged ? c.status : '.');
+    return { ...c, indexStatus, workStatus };
+  });
+}
+
+const stagedChanges = () => (state.status ? state.status.changes.filter((c) => c.indexStatus !== '.') : []);
+const unstagedChanges = () => (state.status ? state.status.changes.filter((c) => c.workStatus !== '.') : []);
+
+async function refreshAll(silent = false) {
+  if (!hasRepo()) {
+    state.status = null;
+    state.commits = [];
+    renderAll();
+    return;
+  }
+  const repo = state.currentRepo;
+  try {
+    const [status, commits] = await Promise.all([
+      invoke('get_repo_status', { repoPath: repo }),
+      invoke('get_commit_log', { repoPath: repo, limit: state.logLimit }),
+    ]);
+    if (repo !== state.currentRepo) return; // switched while loading
+    status.changes = normalizeChanges(status.changes);
+    state.status = status;
+    state.commits = commits;
+    renderAll();
+  } catch (err) {
+    if (!silent) showError(err);
+  }
+}
+
+function renderAll() {
+  renderHeader();
+  renderChanges();
+  renderGraph();
+  updateCommitState();
+  updateDockBadges();
+}
+
+function renderHeader() {
+  const s = state.status;
+  const branch = s ? s.branch : '未選択';
+  $('branchName').textContent = branch;
+  $('btnBranchPicker').title = s ? `ブランチ: ${branch}${s.upstream ? ` (追跡: ${s.upstream})` : ''}\nクリックで切り替え / 新規作成` : 'リポジトリを選択してください';
+
+  const ahead = s ? s.ahead : 0;
+  const behind = s ? s.behind : 0;
+  $('pushLabel').textContent = ahead > 0 ? `Push ${ahead}` : 'Push';
+  $('pullLabel').textContent = behind > 0 ? `Pull ${behind}` : 'Pull';
+  $('btnPush').classList.toggle('has-count', ahead > 0);
+  $('btnPull').classList.toggle('has-count', behind > 0);
+  $('btnPush').title = ahead > 0 ? `git push (${ahead} 件のコミットを送信)` : 'git push';
+  $('btnPull').title = behind > 0 ? `git pull (${behind} 件の新しいコミットを取得)` : 'git pull';
+  renderFetchAge();
+}
+
+function renderFetchAge() {
+  const t = state.lastFetch.get(state.currentRepo || '__preview__');
+  const el = $('fetchAge');
+  if (!t) {
+    el.textContent = 'fetch';
+    $('btnFetch').title = 'git fetch (リモートの最新状態を取得)\nまだ fetch していません';
+    return;
+  }
+  const label = relTime(Math.floor(t / 1000));
+  el.textContent = label === 'たった今' ? '今' : label.replace('前', '');
+  $('btnFetch').title = `git fetch (リモートの最新状態を取得)\n最終 fetch: ${new Date(t).toLocaleTimeString('ja-JP')} (${label})`;
+}
+
+function updateDockBadges() {
+  const s = state.status;
+  const changes = s ? s.changes.length : 0;
+  const fmt = (n) => (n > 99 ? '99+' : String(n));
+  const set = (id, n, prefix) => {
+    const el = $(id);
+    el.textContent = n > 0 ? `${prefix}${fmt(n)}` : '';
+    el.classList.toggle('show', n > 0);
+  };
+  set('dockBadge', changes, '');
+  set('dockAhead', s ? s.ahead : 0, '↑');
+  set('dockBehind', s ? s.behind : 0, '↓');
+  const parts = [];
+  if (changes) parts.push(`未コミット ${changes} 件`);
+  if (s && s.ahead) parts.push(`Push 待ち ${s.ahead} 件`);
+  if (s && s.behind) parts.push(`Pull 可能 ${s.behind} 件`);
+  $('dockHandle').title = `クリックで SideGit を開く${parts.length ? `\n${parts.join(' / ')}` : ''}`;
+}
+
+// --- Changes list -----------------------------------------------------------
+function renderWelcome(list) {
+  list.innerHTML = `
+    <div class="welcome">
+      <div class="welcome-title">Git リポジトリを開いてください</div>
+      <div class="welcome-text">変更の確認・コミット・Push をこの細いウィンドウから行えます。</div>
+      <button id="btnWelcomeOpen" class="btn-commit welcome-btn" type="button">フォルダを選択</button>
+      <div class="welcome-text dim">フォルダをこのウィンドウへドラッグ&amp;ドロップしても追加できます。</div>
+    </div>`;
+  $('btnWelcomeOpen').addEventListener('click', handleOpenRepo);
+}
+
+function statusTitle(code) {
+  return STATUS_LABELS[code] || code;
+}
+
+function buildFileRow(f, group) {
+  const key = `work:${group}:${f.path}`;
+  const code = group === 's' ? f.indexStatus : f.workStatus;
+  const staged = group === 's';
+  const row = document.createElement('div');
+  row.className = `file-row nav-row${staged ? ' staged' : ''}${state.selectedDiffKey === key ? ' active' : ''}`;
+  row.tabIndex = 0;
+  row.dataset.key = key;
+  row.setAttribute('role', 'button');
+  row.setAttribute('aria-label', `${f.path} (${statusTitle(code)}${staged ? '、ステージ済み' : ''})`);
+  row.title = `${f.path}\nEnter: Diff を表示 / Space: ${staged ? 'Unstage' : 'Stage'}${staged ? '' : ' / Delete: 変更を破棄'}`;
+  row.innerHTML = `
+    <button type="button" class="stage-hit" tabindex="-1" title="${staged ? 'Unstage (ステージを解除)' : 'Stage (git add)'}" aria-label="${staged ? 'Unstage' : 'Stage'}">
+      <span class="stage-box">✓</span>
+    </button>
+    <span class="file-name">${escapeHtml(f.name)}</span>
+    <span class="file-dir">${escapeHtml(f.dir)}</span>
+    ${staged ? '' : `<button type="button" class="row-action" tabindex="-1" title="変更を破棄" aria-label="変更を破棄">
+      <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6.5h6a3 3 0 0 1 0 6H7"/><path d="M6 4L3.5 6.5 6 9"/></svg>
+    </button>`}
+    <span class="file-status st-${escapeHtml(code)}" title="${escapeHtml(statusTitle(code))}">${escapeHtml(code)}</span>
+  `;
+
+  row._actions = {
+    open: () => openWorkingDiff(f, group),
+    toggleStage: () => (staged ? unstageFile(f) : stageFile(f)),
+    discard: staged ? null : () => discardFile(f),
+  };
+
+  row.querySelector('.stage-hit').addEventListener('click', (e) => {
+    e.stopPropagation();
+    row._actions.toggleStage();
+  });
+  const act = row.querySelector('.row-action');
+  if (act) {
+    act.addEventListener('click', (e) => {
+      e.stopPropagation();
+      row._actions.discard();
+    });
+  }
+  row.addEventListener('click', () => row._actions.open());
+  return row;
+}
+
+function buildGroup(id, title, items, toolLabel, toolTitle, toolFn) {
+  const settings = loadSettings();
+  const collapsed = Boolean(settings.collapsed[id]);
+  const wrap = document.createElement('div');
+  wrap.className = `change-group${collapsed ? ' collapsed' : ''}`;
+
+  const header = document.createElement('div');
+  header.className = 'group-header';
+  header.tabIndex = 0;
+  header.setAttribute('role', 'button');
+  header.setAttribute('aria-expanded', String(!collapsed));
+  header.innerHTML = `
+    <svg class="codicon group-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>
+    <span class="group-title">${title}</span>
+    <span class="count-badge">${items.length}</span>
+    <span class="group-spacer"></span>
+    <button type="button" class="link-btn" title="${toolTitle}">${toolLabel}</button>
+  `;
+  const toggle = () => {
+    const s = loadSettings();
+    saveSettings({ collapsed: { ...s.collapsed, [id]: !s.collapsed[id] } });
+    renderChanges();
+  };
+  header.addEventListener('click', toggle);
+  header.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      toggle();
+    }
+  });
+  header.querySelector('.link-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    toolFn();
+  });
+  wrap.appendChild(header);
+
+  const list = document.createElement('div');
+  list.className = 'group-list';
+  if (!collapsed) {
+    items.forEach((f) => list.appendChild(buildFileRow(f, id === 'staged' ? 's' : 'u')));
+  }
+  wrap.appendChild(list);
+  return wrap;
+}
+
+function renderChanges() {
+  const list = $('changesList');
+  const focusedKey = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null;
+  const scroll = list.scrollTop;
+  list.innerHTML = '';
+
+  if (isTauri && !state.currentRepo) {
+    renderWelcome(list);
+    return;
+  }
+
+  const staged = stagedChanges();
+  const unstaged = unstagedChanges();
+
+  if (staged.length > 0) {
+    list.appendChild(buildGroup('staged', 'ステージ済み', staged, '全解除', 'すべてのステージを解除', unstageAll));
+  }
+  if (unstaged.length > 0 || staged.length === 0) {
+    const g = buildGroup('unstaged', '変更', unstaged, '全Add', 'すべての変更をステージ', stageAll);
+    if (unstaged.length === 0) {
+      g.querySelector('.link-btn').disabled = true;
+      const note = document.createElement('div');
+      note.className = 'empty-note';
+      note.textContent = '変更はありません';
+      g.querySelector('.group-list').appendChild(note);
+    }
+    list.appendChild(g);
+  }
+
+  list.scrollTop = scroll;
+  if (focusedKey) {
+    const el = list.querySelector(`[data-key="${CSS.escape(focusedKey)}"]`);
+    if (el) el.focus();
+  }
+}
+
+// --- Commit box -------------------------------------------------------------
+function updateCommitState() {
+  const msg = $('commitMessage').value;
+  const firstLine = msg.split('\n')[0];
+  const len = [...firstLine].length;
+  const counter = $('commitCounter');
+  counter.textContent = `${len}/50`;
+  counter.classList.toggle('warn', len > 50 && len <= 72);
+  counter.classList.toggle('over', len > 72);
+
+  const amend = $('chkAmend').checked;
+  const stagedCount = stagedChanges().length;
+  const btn = $('btnCommit');
+  let reason = '';
+  if (!hasRepo()) reason = 'リポジトリを開いてください';
+  else if (!amend && stagedCount === 0) reason = unstagedChanges().length > 0 ? 'ステージされたファイルがありません。ファイル左のチェックで追加してください' : 'コミットする変更がありません';
+  else if (!msg.trim()) reason = 'コミットメッセージを入力してください';
+
+  const busy = state.busy.has('commit');
+  btn.disabled = busy || Boolean(reason);
+  $('commitHint').textContent = busy ? '' : reason;
+  $('commitHint').classList.toggle('show', Boolean(reason) && !busy);
+
+  let label = 'コミット';
+  if (amend) label = stagedCount > 0 ? `${stagedCount}件を加えてコミットを修正` : 'コミットを修正';
+  else if (stagedCount > 0) label = `${stagedCount}件をコミット`;
+  $('commitLabel').textContent = label;
+}
+
+async function handleAmendToggle() {
+  const input = $('commitMessage');
+  if ($('chkAmend').checked && !input.value.trim() && hasRepo()) {
+    try {
+      const d = await invoke('get_commit_detail', { repoPath: state.currentRepo, hash: 'HEAD' });
+      if (d && !input.value.trim()) input.value = d.body ? `${d.subject}\n\n${d.body}` : d.subject;
+    } catch (err) {
+      console.warn(err);
+    }
+  }
+  updateCommitState();
+}
+
+async function handleCommit() {
+  updateCommitState();
+  if ($('btnCommit').disabled) {
+    const hint = $('commitHint').textContent;
+    if (hint) showToast(hint, 'error');
+    if (!$('commitMessage').value.trim()) $('commitMessage').focus();
+    return;
+  }
+  const input = $('commitMessage');
+  const message = input.value.trim();
+  const amend = $('chkAmend').checked;
+
+  await runBusy('commit', $('btnCommit'), async () => {
+    try {
+      await invoke('commit_changes', { repoPath: state.currentRepo, message, amend });
+      input.value = '';
+      $('chkAmend').checked = false;
+      state.commitFilesCache.clear();
+      state.commitDetailCache.clear();
+      await refreshAll(true);
+      showToast(amend ? 'コミットを修正しました' : 'コミットしました', 'success');
+    } catch (err) {
+      showError(err, 'コミットできませんでした');
+    }
+  });
+}
+
+// --- Stage / unstage / discard ---------------------------------------------
+async function stageFile(f) {
+  try {
+    await invoke('stage_file', { repoPath: state.currentRepo, filePath: f.path });
+    await refreshAll(true);
+  } catch (err) {
+    showError(err);
+  }
+}
+
+async function unstageFile(f) {
+  try {
+    await invoke('unstage_file', { repoPath: state.currentRepo, filePath: f.path });
+    await refreshAll(true);
+  } catch (err) {
+    showError(err);
+  }
+}
+
+async function stageAll() {
+  if (!hasRepo()) return;
+  try {
+    await invoke('stage_all', { repoPath: state.currentRepo });
+    await refreshAll(true);
+  } catch (err) {
+    showError(err);
+  }
+}
+
+async function unstageAll() {
+  if (!hasRepo()) return;
+  try {
+    await invoke('unstage_all', { repoPath: state.currentRepo });
+    await refreshAll(true);
+  } catch (err) {
+    showError(err);
+  }
+}
+
+async function discardFile(f) {
+  const untracked = f.workStatus === 'U';
+  const ok = await askChoice({
+    title: untracked ? `「${f.name}」を削除しますか?` : `「${f.name}」の変更を破棄しますか?`,
+    message: untracked
+      ? `${f.path}\n\nGit で追跡していない新規ファイルのため、ファイルそのものが削除されます。この操作は取り消せません。`
+      : `${f.path}\n\nステージしていない変更が失われます。この操作は取り消せません。`,
+    buttons: [
+      { label: 'キャンセル', value: null, autofocus: true },
+      { label: untracked ? 'ファイルを削除' : '変更を破棄', value: true, kind: 'danger' },
+    ],
+  });
+  if (!ok) return false;
+  try {
+    await invoke('discard_file', { repoPath: state.currentRepo, filePath: f.path, isUntracked: untracked });
+    if (state.selectedDiffKey === `work:u:${f.path}`) state.selectedDiffKey = null;
+    await refreshAll(true);
+    showToast(untracked ? `${f.name} を削除しました` : `${f.name} の変更を破棄しました`);
+    return true;
+  } catch (err) {
+    showError(err, '破棄できませんでした');
+    return false;
+  }
+}
+
+// --- Graph / log ------------------------------------------------------------
+function buildGraphSvg(commit) {
+  const laneW = 14;
+  const maxLane = Math.max(commit.lane, ...(commit.activeLanes || [0]), ...(commit.parentLanes || [0]), 0);
+  const width = Math.max(22, (maxLane + 1) * laneW + 8);
+  const h = 28;
+  const cy = h / 2;
+  const cx = commit.lane * laneW + 10;
+  const color = LANE_COLORS[commit.lane % LANE_COLORS.length];
+
+  let paths = '';
+  (commit.activeLanes || []).forEach((l) => {
+    const lx = l * laneW + 10;
+    const lc = LANE_COLORS[l % LANE_COLORS.length];
+    paths += `<line x1="${lx}" y1="0" x2="${lx}" y2="${h}" stroke="${lc}" stroke-width="1.8" opacity="0.55"/>`;
+  });
+
+  (commit.parentLanes || []).forEach((pl) => {
+    const px = pl * laneW + 10;
+    const pc = LANE_COLORS[pl % LANE_COLORS.length];
+    if (pl === commit.lane) {
+      paths += `<line x1="${cx}" y1="${cy}" x2="${px}" y2="${h}" stroke="${color}" stroke-width="1.8" opacity="0.8"/>`;
+    } else {
+      paths += `<path d="M ${cx} ${cy} C ${cx} ${h - 4}, ${px} ${cy + 4}, ${px} ${h}" fill="none" stroke="${pc}" stroke-width="1.8" opacity="0.8"/>`;
+    }
+  });
+
+  const isMerge = commit.parents && commit.parents.length > 1;
+  const dot = isMerge
+    ? `<circle cx="${cx}" cy="${cy}" r="4.2" fill="#161b22" stroke="${color}" stroke-width="2"/>`
+    : `<circle cx="${cx}" cy="${cy}" r="3.6" fill="${color}" stroke="#161b22" stroke-width="1.4"/>`;
+
+  return `<svg class="graph-svg" width="${width}" height="${h}" viewBox="0 0 ${width} ${h}" aria-hidden="true">${paths}${dot}</svg>`;
+}
+
+function filteredCommits() {
+  const q = state.logFilter.trim().toLowerCase();
+  if (!q) return state.commits;
+  return state.commits.filter((c) =>
+    c.subject.toLowerCase().includes(q) ||
+    c.hash.toLowerCase().startsWith(q) ||
+    (c.author || '').toLowerCase().includes(q) ||
+    (c.refs || []).some((r) => r.label.toLowerCase().includes(q))
+  );
+}
+
+function buildCommitDetail(c) {
+  const box = document.createElement('div');
+  box.className = 'commit-detail';
+  const d = state.commitDetailCache.get(c.hash);
+  const hashBtn = `<button type="button" class="hash-btn" title="クリックでハッシュをコピー">${escapeHtml(c.shortHash)}</button>`;
+  if (!d) {
+    box.innerHTML = `<div class="detail-line">${hashBtn}<span class="detail-meta">${escapeHtml(c.author || '')} · ${escapeHtml(relTime(c.timestamp) || c.date || '')}</span></div>`;
+  } else {
+    box.innerHTML = `
+      <div class="detail-line">${hashBtn}<span class="detail-meta" title="${escapeHtml(d.email)}">${escapeHtml(d.author)} · ${escapeHtml(d.date)}</span></div>
+      ${d.body ? `<div class="detail-body">${escapeHtml(d.body)}</div>` : ''}`;
+  }
+  box.querySelector('.hash-btn').addEventListener('click', async (e) => {
+    e.stopPropagation();
+    await copyText(c.hash);
+    showToast(`ハッシュをコピーしました: ${c.shortHash}`, 'success');
+  });
+  return box;
+}
+
+function renderGraph() {
+  const container = $('graphList');
+  const scroll = container.scrollTop;
+  const focusedKey = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null;
+  container.innerHTML = '';
+
+  if (isTauri && !state.currentRepo) return;
+
+  const commits = filteredCommits();
+  const filtering = Boolean(state.logFilter.trim());
+  container.classList.toggle('no-graph', filtering);
+
+  if (commits.length === 0) {
+    container.innerHTML = `<div class="empty-note">${filtering ? '一致するコミットはありません' : 'コミット履歴がありません'}</div>`;
+    return;
+  }
+
+  commits.forEach((c) => {
+    const block = document.createElement('div');
+    block.className = 'commit-block';
+    block.setAttribute('role', 'listitem');
+
+    const isExpanded = state.expandedCommitHash === c.hash;
+    const row = document.createElement('div');
+    row.className = `commit-row nav-row${isExpanded ? ' expanded' : ''}`;
+    row.tabIndex = 0;
+    row.dataset.key = `commit:${c.hash}`;
+    row.setAttribute('role', 'button');
+    row.setAttribute('aria-expanded', String(isExpanded));
+    row.title = `${c.shortHash}  ${c.subject}\n${c.author || ''} · ${relTime(c.timestamp) || c.date || ''}`;
+
+    const refsHtml = (c.refs || [])
+      .map((r) => `<span class="ref-badge ref-${escapeHtml(r.kind)}">${escapeHtml(r.label)}</span>`)
+      .join('');
+
+    row.innerHTML = `
+      ${filtering ? '' : buildGraphSvg(c)}
+      <span class="commit-subject">${escapeHtml(c.subject)}</span>
+      ${refsHtml}
+      <span class="commit-date">${escapeHtml(relTime(c.timestamp) || '')}</span>
+    `;
+    row._actions = { open: () => toggleCommitFiles(c) };
+    row.addEventListener('click', () => toggleCommitFiles(c));
+    block.appendChild(row);
+
+    if (isExpanded) {
+      const filesBox = document.createElement('div');
+      filesBox.className = 'commit-files';
+      filesBox.appendChild(buildCommitDetail(c));
+
+      const cached = state.commitFilesCache.get(c.hash);
+      if (!cached) {
+        filesBox.insertAdjacentHTML('beforeend', '<div class="commit-file-meta">読み込み中...</div>');
+      } else if (cached.length === 0) {
+        filesBox.insertAdjacentHTML('beforeend', '<div class="commit-file-meta">変更ファイルなし</div>');
+      } else {
+        cached.forEach((cf) => {
+          const key = `commit:${c.hash}:${cf.path}`;
+          const fRow = document.createElement('div');
+          fRow.className = `commit-file-row nav-row${state.selectedDiffKey === key ? ' active' : ''}`;
+          fRow.tabIndex = 0;
+          fRow.dataset.key = key;
+          fRow.setAttribute('role', 'button');
+          fRow.title = cf.path;
+          fRow.innerHTML = `
+            <span class="file-name">${escapeHtml(cf.name)}</span>
+            <span class="file-dir">${escapeHtml(cf.dir)}</span>
+            <span class="file-status st-${escapeHtml(cf.status)}" title="${escapeHtml(statusTitle(cf.status))}">${escapeHtml(cf.status)}</span>
+          `;
+          fRow._actions = { open: () => openCommitFileDiff(c, cf) };
+          fRow.addEventListener('click', (e) => {
+            e.stopPropagation();
+            openCommitFileDiff(c, cf);
+          });
+          filesBox.appendChild(fRow);
+        });
+      }
+      block.appendChild(filesBox);
+    }
+
+    container.appendChild(block);
+  });
+
+  if (!filtering && state.commits.length >= state.logLimit) {
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'load-more';
+    more.textContent = `さらに ${LOG_PAGE} 件読み込む`;
+    more.addEventListener('click', async () => {
+      state.logLimit += LOG_PAGE;
+      more.disabled = true;
+      more.textContent = '読み込み中...';
+      await refreshAll();
+    });
+    container.appendChild(more);
+  }
+
+  container.scrollTop = scroll;
+  if (focusedKey) {
+    const el = container.querySelector(`[data-key="${CSS.escape(focusedKey)}"]`);
+    if (el) el.focus();
+  }
+}
+
+async function toggleCommitFiles(commit) {
+  if (state.expandedCommitHash === commit.hash) {
+    state.expandedCommitHash = null;
+    renderGraph();
+    return;
+  }
+
+  state.expandedCommitHash = commit.hash;
+  renderGraph();
+
+  const repo = state.currentRepo;
+  const tasks = [];
+  if (!state.commitFilesCache.has(commit.hash)) {
+    tasks.push(
+      invoke('get_commit_files', { repoPath: repo, hash: commit.hash })
+        .then((files) => state.commitFilesCache.set(commit.hash, files))
+        .catch((err) => {
+          state.commitFilesCache.set(commit.hash, []);
+          showError(err);
+        })
+    );
+  }
+  if (!state.commitDetailCache.has(commit.hash)) {
+    tasks.push(
+      invoke('get_commit_detail', { repoPath: repo, hash: commit.hash })
+        .then((d) => d && state.commitDetailCache.set(commit.hash, d))
+        .catch((err) => console.warn(err))
+    );
+  }
+  if (tasks.length) {
+    await Promise.all(tasks);
+    if (repo === state.currentRepo) renderGraph();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Diff window bridge
+// ---------------------------------------------------------------------------
+function sideArg() {
+  const side = loadSettings().diffSide;
+  return side === 'left' || side === 'right' ? side : null;
+}
+
+function postToFrame(type, payload) {
+  const frame = $('diffFrame');
+  if (frame && frame.contentWindow) frame.contentWindow.postMessage({ sidegit: type, payload }, '*');
+}
+
+function applyPreviewSide(side) {
+  document.body.classList.toggle('diff-left', side !== 'right');
+  postToFrame('diff-side', side === 'right' ? 'right' : 'left');
+}
+
+function navItems() {
+  const key = state.selectedDiffKey || '';
+  if (key.startsWith('work:')) {
+    return [
+      ...stagedChanges().map((f) => ({ key: `work:s:${f.path}`, open: () => openWorkingDiff(f, 's') })),
+      ...unstagedChanges().map((f) => ({ key: `work:u:${f.path}`, open: () => openWorkingDiff(f, 'u') })),
+    ];
+  }
+  if (key.startsWith('commit:')) {
+    const hash = key.split(':')[1];
+    const commit = state.commits.find((c) => c.hash === hash);
+    const files = state.commitFilesCache.get(hash) || [];
+    return files.map((cf) => ({ key: `commit:${hash}:${cf.path}`, open: () => openCommitFileDiff(commit, cf) }));
+  }
+  return [];
+}
+
+function navInfo() {
+  const items = navItems();
+  const index = items.findIndex((i) => i.key === state.selectedDiffKey);
+  return { index, total: items.length };
+}
+
+async function navigateDiff(dir) {
+  const items = navItems();
+  if (items.length === 0) return;
+  const idx = items.findIndex((i) => i.key === state.selectedDiffKey);
+  const next = items[(idx + dir + items.length) % items.length];
+  if (next) await next.open();
+}
+
+async function showDiff(diff, context) {
+  state.currentDiff = diff;
+  const payload = { ...diff, context, nav: navInfo() };
+  state.isExpanded = true;
+  $('btnToggleDiff').classList.add('active');
+  if (isTauri) {
+    if (state.isDocked) await setDocked(false);
+    await invoke('show_diff_window', { diff: payload, side: sideArg() });
+  } else {
+    postToFrame('diff-data', payload);
+    applyPreviewSide(loadSettings().diffSide === 'right' ? 'right' : 'left');
+    document.body.classList.remove('is-mini');
+  }
+}
+
+async function setExpanded(expanded) {
+  if (state.isDocked && expanded) await setDocked(false);
+  state.isExpanded = expanded;
+  $('btnToggleDiff').classList.toggle('active', expanded);
+  if (isTauri) {
+    try {
+      if (expanded) {
+        await invoke('show_diff_window', { diff: null, side: sideArg() });
+      } else {
+        await invoke('hide_diff_window');
+      }
+    } catch (e) {
+      showError(e);
+    }
+  } else {
+    if (expanded) applyPreviewSide(loadSettings().diffSide === 'right' ? 'right' : 'left');
+    document.body.classList.toggle('is-mini', !expanded);
+  }
+}
+
+function markSelection(key) {
+  state.selectedDiffKey = key;
+  document.querySelectorAll('.nav-row.active').forEach((el) => el.classList.remove('active'));
+  document.querySelectorAll(`.nav-row[data-key="${CSS.escape(key)}"]`).forEach((el) => {
+    el.classList.add('active');
+    el.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+async function openWorkingDiff(file, group) {
+  markSelection(`work:${group}:${file.path}`);
+  const untracked = group === 'u' && file.workStatus === 'U';
+  try {
+    const diff = await invoke('get_working_diff', {
+      repoPath: state.currentRepo,
+      filePath: file.path,
+      staged: group === 's',
+      isUntracked: untracked,
+    });
+    await showDiff(diff, { kind: 'work', group, path: file.path, untracked, label: group === 's' ? 'ステージ済み' : (untracked ? '未追跡' : '未ステージ') });
+  } catch (err) {
+    showError(err);
+  }
+}
+
+async function openCommitFileDiff(commit, file) {
+  markSelection(`commit:${commit.hash}:${file.path}`);
+  try {
+    const diff = await invoke('get_commit_file_diff', {
+      repoPath: state.currentRepo,
+      hash: commit.hash,
+      filePath: file.path,
+    });
+    await showDiff(diff, { kind: 'commit', hash: commit.hash, path: file.path, label: commit.shortHash });
+  } catch (err) {
+    showError(err);
+  }
+}
+
+async function handleDiffRequest(req) {
+  if (!req || !req.action) return;
+  const key = state.selectedDiffKey || '';
+  const path = key.startsWith('work:') ? key.slice(7) : null;
+  const findChange = () => (state.status ? state.status.changes.find((c) => c.path === path) : null);
+
+  switch (req.action) {
+    case 'nav':
+      await navigateDiff(req.dir > 0 ? 1 : -1);
+      break;
+    case 'close':
+      await setExpanded(false);
+      break;
+    case 'side': {
+      saveSettings({ diffSide: req.side });
+      if (isTauri) await invoke('show_diff_window', { diff: null, side: req.side });
+      else applyPreviewSide(req.side);
+      break;
+    }
+    case 'stage':
+    case 'unstage': {
+      const f = findChange();
+      if (!f) break;
+      await (req.action === 'stage' ? stageFile(f) : unstageFile(f));
+      const moved = state.status && state.status.changes.find((c) => c.path === path);
+      if (moved) await openWorkingDiff(moved, req.action === 'stage' ? 's' : 'u');
+      break;
+    }
+    case 'discard': {
+      const f = findChange();
+      if (!f) break;
+      const items = navItems();
+      const idx = items.findIndex((i) => i.key === key);
+      const ok = await discardFile(f);
+      if (!ok) break;
+      const rest = navItems();
+      if (rest.length === 0) {
+        await setExpanded(false);
+      } else {
+        await rest[Math.min(Math.max(idx, 0), rest.length - 1)].open();
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Dock
+// ---------------------------------------------------------------------------
+async function setDocked(docked) {
+  if (state.isDocked === docked) return;
+  if (docked && state.isExpanded) await setExpanded(false);
+  closeAllPopovers();
+  state.isDocked = docked;
+  document.body.classList.toggle('is-docked', docked);
+  if (isTauri) {
+    try {
+      const edge = await invoke('set_window_docked', { docked });
+      document.body.classList.toggle('dock-left', edge === 'left');
+    } catch (e) {
+      showError(e);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Push / Pull / Fetch
+// ---------------------------------------------------------------------------
+async function handlePush() {
+  if (!hasRepo()) return;
+  await runBusy('push', $('btnPush'), async () => {
+    try {
+      await invoke('push_repo', { repoPath: state.currentRepo });
+      await refreshAll(true);
+      showToast('Push が完了しました', 'success');
+    } catch (err) {
+      showError(err, 'Push できませんでした');
+    }
+  });
+}
+
+async function handlePull() {
+  if (!hasRepo()) return;
+  if (state.status && state.status.changes.length > 0) {
+    const ok = await askChoice({
+      title: '未コミットの変更があります',
+      message: `${state.status.changes.length} 件の未コミットの変更があります。Pull で同じファイルが更新されると、競合して Pull が止まることがあります。続けますか?`,
+      buttons: [
+        { label: 'キャンセル', value: null },
+        { label: 'Pull する', value: true, kind: 'primary', autofocus: true },
+      ],
+    });
+    if (!ok) return;
+  }
+  await runBusy('pull', $('btnPull'), async () => {
+    try {
+      await invoke('pull_repo', { repoPath: state.currentRepo });
+      state.commitFilesCache.clear();
+      state.lastFetch.set(state.currentRepo || '__preview__', Date.now());
+      await refreshAll(true);
+      showToast('Pull が完了しました', 'success');
+    } catch (err) {
+      showError(err, 'Pull できませんでした');
+    }
+  });
+}
+
+async function doFetch(silent = false) {
+  if (!hasRepo()) return;
+  const repo = state.currentRepo;
+  await runBusy('fetch', $('btnFetch'), async () => {
+    try {
+      await invoke('fetch_repo', { repoPath: repo });
+      state.lastFetch.set(repo || '__preview__', Date.now());
+      if (repo === state.currentRepo) await refreshAll(true);
+      if (!silent) {
+        const b = state.status ? state.status.behind : 0;
+        showToast(b > 0 ? `fetch 完了: Pull できるコミットが ${b} 件あります` : 'fetch 完了: リモートに新しいコミットはありません', 'success');
+      }
+    } catch (err) {
+      if (!silent) showError(err, 'fetch できませんでした');
+      else console.warn('auto fetch failed:', err);
+    }
+  });
+  renderFetchAge();
+}
+
+let autoFetchTimer = null;
+function startAutoFetch() {
+  clearInterval(autoFetchTimer);
+  autoFetchTimer = setInterval(() => {
+    if (!loadSettings().autoFetch || !hasRepo()) return;
+    const last = state.lastFetch.get(state.currentRepo || '__preview__') || 0;
+    if (Date.now() - last >= AUTO_FETCH_MS - 1000) doFetch(true);
+  }, 60 * 1000);
+  setInterval(renderFetchAge, 30 * 1000);
+}
+
+// ---------------------------------------------------------------------------
+// Branch popover
+// ---------------------------------------------------------------------------
+function closeBranchPopover() {
+  state.branchMenuOpen = false;
+  $('branchPopover').classList.remove('open');
+  $('btnBranchPicker').classList.remove('open');
+}
+
+async function loadBranches() {
+  if (!hasRepo()) return [];
+  try {
+    state.branches = await invoke('list_branches', { repoPath: state.currentRepo });
+  } catch (err) {
+    state.branches = [];
+    throw err;
+  }
+  return state.branches;
+}
+
+async function openBranchPopover() {
+  if (state.branchMenuOpen) {
+    closeBranchPopover();
+    return;
+  }
+  closeAllPopovers();
+  if (!hasRepo()) {
+    showToast('リポジトリを選択してください');
+    return;
+  }
+  state.branchMenuOpen = true;
+  $('branchPopover').classList.add('open');
+  $('btnBranchPicker').classList.add('open');
+  const input = $('branchFilter');
+  input.value = '';
+  $('branchList').innerHTML = '<div class="empty-note">読み込み中...</div>';
+  input.focus();
+  try {
+    await loadBranches();
+    renderBranchList();
+  } catch (err) {
+    $('branchList').innerHTML = `<div class="empty-note">${escapeHtml(String(err))}</div>`;
+  }
+}
+
+function renderBranchList() {
+  const listEl = $('branchList');
+  const q = $('branchFilter').value.trim();
+  const ql = q.toLowerCase();
+  const matches = state.branches.filter((b) => !ql || b.name.toLowerCase().includes(ql));
+  const exact = state.branches.some((b) => !b.isRemote && b.name === q);
+  listEl.innerHTML = '';
+
+  const addRow = (cls, html, onClick, title) => {
+    const row = document.createElement('div');
+    row.className = `branch-option ${cls}`;
+    row.tabIndex = 0;
+    row.setAttribute('role', 'option');
+    if (title) row.title = title;
+    row.innerHTML = html;
+    row.addEventListener('click', onClick);
+    row.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        onClick();
+      }
+    });
+    listEl.appendChild(row);
+  };
+
+  if (q && !exact) {
+    addRow('create', `<span class="check">＋</span><span class="branch-label">「${escapeHtml(q)}」を作成して切り替え</span>`, () => handleCreateBranch(q));
+  }
+
+  const group = (title, items) => {
+    if (items.length === 0) return;
+    const lbl = document.createElement('div');
+    lbl.className = 'branch-group-label';
+    lbl.textContent = title;
+    listEl.appendChild(lbl);
+    items.forEach((b) => {
+      addRow(
+        b.isCurrent ? 'current' : '',
+        `<span class="check">${b.isCurrent ? '✓' : ''}</span><span class="branch-label">${escapeHtml(b.name)}</span>`,
+        () => handleCheckoutBranch(b),
+        b.name
+      );
+    });
+  };
+  group('ローカル', matches.filter((b) => !b.isRemote));
+  group('リモート', matches.filter((b) => b.isRemote));
+
+  if (!listEl.children.length) {
+    listEl.innerHTML = '<div class="empty-note">ブランチがありません</div>';
+  }
+}
+
+function handleBranchEnter() {
+  const q = $('branchFilter').value.trim();
+  if (!q) return;
+  const exact = state.branches.find((b) => b.name === q);
+  if (exact) handleCheckoutBranch(exact);
+  else handleCreateBranch(q);
+}
+
+async function confirmDirtySwitch(target) {
+  const n = state.status ? state.status.changes.length : 0;
+  if (n === 0) return 'switch';
+  return askChoice({
+    title: `未コミットの変更が ${n} 件あります`,
+    message: `「${target}」へ切り替える前に、変更をどうしますか?\n\n退避 (stash) すると変更は一時的に保管され、git stash pop で戻せます。そのまま切り替えると、変更は新しいブランチへ持ち越されます (競合する場合は切り替えに失敗します)。`,
+    buttons: [
+      { label: 'キャンセル', value: null },
+      { label: 'そのまま切り替え', value: 'switch' },
+      { label: '退避して切り替え', value: 'stash', kind: 'primary', autofocus: true },
+    ],
+  });
+}
+
+async function stashIfNeeded(choice) {
+  if (choice !== 'stash') return true;
+  try {
+    await invoke('stash_push', { repoPath: state.currentRepo });
+    return true;
+  } catch (err) {
+    showError(err, '退避 (stash) できませんでした');
+    return false;
+  }
+}
+
+async function handleCheckoutBranch(branch) {
+  closeBranchPopover();
+  if (branch.isCurrent) return;
+  const choice = await confirmDirtySwitch(branch.name);
+  if (!choice || !(await stashIfNeeded(choice))) return;
+  try {
+    await invoke('checkout_branch', { repoPath: state.currentRepo, branchName: branch.name, isRemote: branch.isRemote });
+    state.commitFilesCache.clear();
+    state.expandedCommitHash = null;
+    await refreshAll(true);
+    showToast(`ブランチを切り替えました: ${branch.name}${choice === 'stash' ? ' (変更は stash に退避済み)' : ''}`, 'success');
+  } catch (err) {
+    showError(err, 'ブランチを切り替えられませんでした');
+  }
+}
+
+async function handleCreateBranch(name) {
+  closeBranchPopover();
+  if (!name) return;
+  try {
+    await invoke('create_branch', { repoPath: state.currentRepo, newBranchName: name });
+    state.commitFilesCache.clear();
+    await refreshAll(true);
+    showToast(`新規ブランチを作成しました: ${name}`, 'success');
+  } catch (err) {
+    showError(err, 'ブランチを作成できませんでした');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// App menu
+// ---------------------------------------------------------------------------
+function renderMenu() {
+  const s = loadSettings();
+  const item = $('menuAutoFetch');
+  item.setAttribute('aria-checked', String(Boolean(s.autoFetch)));
+  item.querySelector('.menu-check').textContent = s.autoFetch ? '✓' : '';
+  $('menuRemoveRepo').disabled = !state.currentRepo;
+}
+
+function toggleMenu() {
+  const open = !$('appMenu').classList.contains('open');
+  closeAllPopovers();
+  if (open) {
+    renderMenu();
+    $('appMenu').classList.add('open');
+    $('btnMenu').classList.add('active');
+    $('appMenu').querySelector('.menu-item').focus();
+  }
+}
+
+function closeMenu() {
+  $('appMenu').classList.remove('open');
+  $('btnMenu').classList.remove('active');
+}
+
+function closeAllPopovers() {
+  closeMenu();
+  closeBranchPopover();
+}
+
+function showShortcuts() {
+  askChoice({
+    title: 'キーボードショートカット',
+    message: [
+      'Ctrl+Enter　コミット',
+      'Ctrl+K　コマンドパレット (リポジトリ・ブランチ・操作)',
+      'F5　再読み込み',
+      'Esc　メニュー・Diff を閉じる',
+      '↑ / ↓　一覧の移動',
+      'Enter　Diff を表示 / コミットを展開',
+      'Space　Stage / Unstage の切り替え',
+      'Delete　変更を破棄',
+      'Alt+↑ / Alt+↓　前 / 次のファイルの Diff',
+      '(Diff ウィンドウ) N / P　次 / 前の変更箇所',
+    ].join('\n'),
+    buttons: [{ label: '閉じる', value: true, kind: 'primary', autofocus: true }],
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Command palette
+// ---------------------------------------------------------------------------
+const palette = { items: [], filtered: [], index: 0 };
+
+function paletteCommands() {
+  const cmds = [
+    { label: 'Fetch', hint: 'コマンド', run: () => doFetch() },
+    { label: 'Pull', hint: 'コマンド', run: handlePull },
+    { label: 'Push', hint: 'コマンド', run: handlePush },
+    { label: 'すべての変更をステージ', hint: 'コマンド', run: stageAll },
+    { label: 'すべてのステージを解除', hint: 'コマンド', run: unstageAll },
+    { label: 'Diff パネルを開閉', hint: 'コマンド', run: () => $('btnToggleDiff').click() },
+    { label: '画面端に隠す', hint: 'コマンド', run: () => setDocked(true) },
+    { label: 'リポジトリを追加', hint: 'コマンド', run: handleOpenRepo },
+    { label: '再読み込み', hint: 'コマンド', run: () => refreshAll() },
+  ];
+  const repos = state.repos.map((p) => ({ label: basename(p), hint: p === state.currentRepo ? 'リポジトリ (現在)' : 'リポジトリ', detail: p, run: () => selectRepo(p) }));
+  const branches = state.branches.map((b) => ({ label: b.name, hint: b.isCurrent ? 'ブランチ (現在)' : (b.isRemote ? 'リモートブランチ' : 'ブランチ'), run: () => handleCheckoutBranch(b) }));
+  return [...repos, ...branches, ...cmds];
+}
+
+async function openPalette() {
+  closeAllPopovers();
+  $('palette').classList.add('open');
+  const input = $('paletteInput');
+  input.value = '';
+  palette.index = 0;
+  palette.items = paletteCommands();
+  renderPalette();
+  input.focus();
+  if (hasRepo()) {
+    try {
+      await loadBranches();
+      palette.items = paletteCommands();
+      renderPalette();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function closePalette() {
+  $('palette').classList.remove('open');
+}
+
+const isPaletteOpen = () => $('palette').classList.contains('open');
+
+function renderPalette() {
+  const q = $('paletteInput').value.trim().toLowerCase();
+  palette.filtered = palette.items.filter((i) => !q || i.label.toLowerCase().includes(q) || i.hint.toLowerCase().includes(q) || (i.detail || '').toLowerCase().includes(q));
+  palette.index = Math.min(palette.index, Math.max(0, palette.filtered.length - 1));
+  const list = $('paletteList');
+  list.innerHTML = '';
+  if (palette.filtered.length === 0) {
+    list.innerHTML = '<div class="empty-note">一致する項目はありません</div>';
+    return;
+  }
+  palette.filtered.forEach((item, i) => {
+    const row = document.createElement('div');
+    row.className = `palette-item${i === palette.index ? ' selected' : ''}`;
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', String(i === palette.index));
+    row.title = item.detail || item.label;
+    row.innerHTML = `<span class="palette-label">${escapeHtml(item.label)}</span><span class="palette-hint">${escapeHtml(item.hint)}</span>`;
+    row.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      runPaletteItem(item);
+    });
+    list.appendChild(row);
+  });
+  const sel = list.children[palette.index];
+  if (sel) sel.scrollIntoView({ block: 'nearest' });
+}
+
+function runPaletteItem(item) {
+  closePalette();
+  if (item) item.run();
+}
+
+// ---------------------------------------------------------------------------
+// Splitter between changes and history
+// ---------------------------------------------------------------------------
+function applyChangesHeight(h) {
+  const panel = $('changesPanel');
+  if (h) {
+    panel.style.height = `${h}px`;
+    panel.style.maxHeight = 'none';
+  } else {
+    panel.style.height = '';
+    panel.style.maxHeight = '';
+  }
+}
+
+function bindSplitter() {
+  const splitter = $('splitter');
+  const panel = $('changesPanel');
+  splitter.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = panel.getBoundingClientRect().height;
+    const sidebarH = $('sidebar').getBoundingClientRect().height;
+    const commitH = $('commitPanel').getBoundingClientRect().height;
+    const maxH = Math.max(90, sidebarH - commitH - 110);
+    document.body.classList.add('resizing');
+    const move = (ev) => {
+      const h = Math.min(maxH, Math.max(70, startH + ev.clientY - startY));
+      applyChangesHeight(Math.round(h));
+    };
+    const up = () => {
+      document.removeEventListener('mousemove', move);
+      document.removeEventListener('mouseup', up);
+      document.body.classList.remove('resizing');
+      saveSettings({ changesHeight: Math.round(panel.getBoundingClientRect().height) });
+    };
+    document.addEventListener('mousemove', move);
+    document.addEventListener('mouseup', up);
+  });
+  splitter.addEventListener('dblclick', () => {
+    applyChangesHeight(null);
+    saveSettings({ changesHeight: null });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard navigation in lists
+// ---------------------------------------------------------------------------
+function handleListKeydown(e) {
+  const row = e.target.closest('.nav-row');
+  if (!row || e.target !== row) return;
+  const scope = row.closest('.changes-list, .graph-list');
+  const rows = Array.from(scope.querySelectorAll('.nav-row'));
+  const idx = rows.indexOf(row);
+  const actions = row._actions || {};
+
+  if (e.key === 'ArrowDown' && !e.altKey) {
+    e.preventDefault();
+    if (rows[idx + 1]) rows[idx + 1].focus();
+  } else if (e.key === 'ArrowUp' && !e.altKey) {
+    e.preventDefault();
+    if (rows[idx - 1]) rows[idx - 1].focus();
+  } else if (e.key === 'Home') {
+    e.preventDefault();
+    rows[0].focus();
+  } else if (e.key === 'End') {
+    e.preventDefault();
+    rows[rows.length - 1].focus();
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    if (actions.open) actions.open();
+  } else if (e.key === ' ') {
+    e.preventDefault();
+    if (actions.toggleStage) actions.toggleStage();
+    else if (actions.open) actions.open();
+  } else if (e.key === 'Delete') {
+    if (actions.discard) {
+      e.preventDefault();
+      actions.discard();
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+function bindEvents() {
+  // Accessible names for icon buttons
+  document.querySelectorAll('button[title]:not([aria-label])').forEach((b) => b.setAttribute('aria-label', b.title.split('\n')[0]));
+
+  $('btnBranchPicker').addEventListener('click', (e) => {
+    e.stopPropagation();
+    openBranchPopover();
+  });
+  $('branchFilter').addEventListener('input', renderBranchList);
+  $('branchFilter').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleBranchEnter();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const first = $('branchList').querySelector('.branch-option');
+      if (first) first.focus();
+    }
+  });
+  $('branchList').addEventListener('keydown', (e) => {
+    const rows = Array.from($('branchList').querySelectorAll('.branch-option'));
+    const idx = rows.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' && rows[idx + 1]) {
+      e.preventDefault();
+      rows[idx + 1].focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (idx <= 0) $('branchFilter').focus();
+      else rows[idx - 1].focus();
+    }
+  });
+
+  $('btnMenu').addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleMenu();
+  });
+  $('menuAutoFetch').addEventListener('click', () => {
+    const next = !loadSettings().autoFetch;
+    saveSettings({ autoFetch: next });
+    renderMenu();
+    showToast(next ? '自動 fetch: ON (5分ごと)' : '自動 fetch: OFF');
+    if (next) doFetch(true);
+  });
+  $('menuPalette').addEventListener('click', () => { closeMenu(); openPalette(); });
+  $('menuShortcuts').addEventListener('click', () => { closeMenu(); showShortcuts(); });
+  $('menuRemoveRepo').addEventListener('click', () => { closeMenu(); handleRemoveRepo(); });
+  $('menuQuit').addEventListener('click', () => {
+    closeMenu();
+    if (isTauri) invoke('close_window');
+    else showToast('プレビューでは終了できません');
+  });
+  $('appMenu').addEventListener('keydown', (e) => {
+    const items = Array.from($('appMenu').querySelectorAll('.menu-item:not(:disabled)'));
+    const idx = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      items[(idx + 1) % items.length].focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      items[(idx - 1 + items.length) % items.length].focus();
+    }
+  });
+
+  document.addEventListener('click', (e) => {
+    if (state.branchMenuOpen && !e.target.closest('.branch-picker-wrap')) closeBranchPopover();
+    if (!e.target.closest('.menu-wrap')) closeMenu();
+  });
+
+  $('repoSelect').addEventListener('change', (e) => selectRepo(e.target.value));
+  $('btnOpenRepo').addEventListener('click', handleOpenRepo);
+  $('btnRefresh').addEventListener('click', () => refreshAll());
+  $('btnFetch').addEventListener('click', () => doFetch());
+  $('btnCommit').addEventListener('click', handleCommit);
+  $('btnPush').addEventListener('click', handlePush);
+  $('btnPull').addEventListener('click', handlePull);
+  $('chkAmend').addEventListener('change', handleAmendToggle);
+  $('commitMessage').addEventListener('input', updateCommitState);
+
+  $('btnPin').addEventListener('click', async () => {
+    state.isPinned = !state.isPinned;
+    $('btnPin').classList.toggle('active', state.isPinned);
+    saveSettings({ pinned: state.isPinned });
+    if (isTauri) {
+      try {
+        await invoke('set_always_on_top', { pinned: state.isPinned });
+      } catch (err) {
+        showError(err);
+      }
+    }
+    showToast(state.isPinned ? '最前面固定: ON' : '最前面固定: OFF');
+  });
+
+  $('btnToggleDiff').addEventListener('click', async () => {
+    if (isTauri) {
+      try {
+        const opened = await invoke('toggle_diff_window', { side: sideArg() });
+        state.isExpanded = Boolean(opened);
+        $('btnToggleDiff').classList.toggle('active', state.isExpanded);
+      } catch (e) {
+        showError(e);
+      }
+    } else {
+      setExpanded(!state.isExpanded);
+    }
+  });
+
+  $('btnDock').addEventListener('click', () => setDocked(true));
+  $('dockHandle').addEventListener('click', () => setDocked(false));
+  $('btnHide').addEventListener('click', () => {
+    if (isTauri) invoke('hide_window');
+    else showToast('アプリではトレイに格納されます (トレイアイコンのクリックで再表示)');
+  });
+
+  // Log search
+  $('btnLogSearch').addEventListener('click', () => {
+    const wrap = $('btnLogSearch').closest('.log-search-wrap');
+    const open = !wrap.classList.contains('open');
+    wrap.classList.toggle('open', open);
+    if (open) {
+      $('logSearch').focus();
+    } else {
+      $('logSearch').value = '';
+      state.logFilter = '';
+      renderGraph();
+    }
+  });
+  $('logSearch').addEventListener('input', (e) => {
+    state.logFilter = e.target.value;
+    renderGraph();
+  });
+  $('logSearch').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      $('btnLogSearch').click();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const first = $('graphList').querySelector('.nav-row');
+      if (first) first.focus();
+    }
+  });
+
+  // Lists keyboard
+  $('changesList').addEventListener('keydown', handleListKeydown);
+  $('graphList').addEventListener('keydown', handleListKeydown);
+
+  // Toast
+  $('toastClose').addEventListener('click', hideToast);
+  $('toastCopy').addEventListener('click', async () => {
+    await copyText(toastDetail);
+    $('toastCopy').textContent = 'コピー済み';
+    setTimeout(() => ($('toastCopy').textContent = 'コピー'), 1500);
+  });
+
+  // Modal
+  $('modal').addEventListener('mousedown', (e) => {
+    if (e.target === $('modal')) closeModal(null);
+  });
+
+  // Palette
+  $('paletteInput').addEventListener('input', () => {
+    palette.index = 0;
+    renderPalette();
+  });
+  $('paletteInput').addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      palette.index = Math.min(palette.index + 1, palette.filtered.length - 1);
+      renderPalette();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      palette.index = Math.max(palette.index - 1, 0);
+      renderPalette();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      runPaletteItem(palette.filtered[palette.index]);
+    }
+  });
+  $('palette').addEventListener('mousedown', (e) => {
+    if (e.target === $('palette')) closePalette();
+  });
+
+  bindSplitter();
+
+  // Global shortcuts
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (isModalOpen()) closeModal(null);
+      else if (isPaletteOpen()) closePalette();
+      else if ($('appMenu').classList.contains('open')) { closeMenu(); $('btnMenu').focus(); }
+      else if (state.branchMenuOpen) { closeBranchPopover(); $('btnBranchPicker').focus(); }
+      else if ($('toast').classList.contains('show') && $('toast').classList.contains('error')) hideToast();
+      else if (state.isExpanded) setExpanded(false);
+      return;
+    }
+    if (isModalOpen()) return;
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && e.target === $('commitMessage')) {
+      e.preventDefault();
+      handleCommit();
+    } else if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
+      e.preventDefault();
+      if (isPaletteOpen()) closePalette();
+      else openPalette();
+    } else if (e.key === 'F5') {
+      e.preventDefault();
+      refreshAll();
+    } else if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && state.selectedDiffKey) {
+      e.preventDefault();
+      navigateDiff(e.key === 'ArrowDown' ? 1 : -1);
+    }
+  });
+
+  // Preview: messages from the embedded diff frame
+  window.addEventListener('message', (e) => {
+    if (e.data && e.data.sidegit === 'diff-request') handleDiffRequest(e.data.payload);
+  });
+
+  if (isTauri) {
+    listen('repo-changed', () => refreshAll(true));
+    listen('diff-closed', () => {
+      state.isExpanded = false;
+      $('btnToggleDiff').classList.remove('active');
+    });
+    listen('diff-request', (event) => handleDiffRequest(event.payload));
+
+    // Drag & drop folders to add repositories
+    listen('tauri://drag-enter', () => $('dropOverlay').classList.add('show'));
+    listen('tauri://drag-leave', () => $('dropOverlay').classList.remove('show'));
+    listen('tauri://drag-drop', async (event) => {
+      $('dropOverlay').classList.remove('show');
+      const paths = (event.payload && event.payload.paths) || [];
+      for (const p of paths) await addRepo(p);
+    });
+  }
+}
+
+window.addEventListener('error', (e) => {
+  console.error(e.error || e.message);
+  showToast('予期しないエラーが発生しました', 'error', `${e.message}\n${e.filename}:${e.lineno}`);
+});
+
+window.addEventListener('unhandledrejection', (e) => {
+  console.error(e.reason);
+  showToast('予期しないエラーが発生しました', 'error', String(e.reason && e.reason.stack ? e.reason.stack : e.reason));
+});
+
+async function init() {
+  try {
+    bindEvents();
+    loadSavedRepos();
+
+    const settings = loadSettings();
+    state.isPinned = settings.pinned !== false;
+    $('btnPin').classList.toggle('active', state.isPinned);
+    if (isTauri && !state.isPinned) invoke('set_always_on_top', { pinned: false }).catch(() => {});
+    applyChangesHeight(settings.changesHeight);
+
+    if (!isTauri) $('diffFrame').src = 'diff.html';
+
+    renderRepoSelect();
+    if (isTauri) {
+      await selectRepo(state.repos[0] || '');
+    } else {
+      await selectRepo('');
+    }
+    startAutoFetch();
+  } catch (err) {
+    showToast('初期化に失敗しました', 'error', String(err));
+  }
+}
+
+init();
+})();
+  </script>
+</body>
+</html>

@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SideGit Diff</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <div class="diff-toolbar">
+      <div class="diff-meta" data-tauri-drag-region>
+        <span id="diffTitle" class="diff-title" data-tauri-drag-region>ファイルを選択してください</span>
+        <span id="diffStats" class="diff-stats"></span>
+      </div>
+      <div class="titlebar-spacer" data-tauri-drag-region></div>
+      <div class="diff-controls">
+        <button id="btnFlipDiff" class="btn-subtle" type="button" title="Diff ウィンドウを左隣/右隣へ移動">
+          <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 5.5h10M10.5 3L13 5.5 10.5 8M13 10.5H3M5.5 8L3 10.5 5.5 13"/>
+          </svg>
+          <span id="diffSideLabel">左側</span>
+        </button>
+        <div class="segmented">
+          <button id="btnUnified" class="seg-btn active" type="button">Unified</button>
+          <button id="btnSplit" class="seg-btn" type="button">Split</button>
+        </div>
+        <button id="btnCloseDiff" class="btn-subtle" type="button" title="閉じる (Esc)">
+          <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+            <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/>
+          </svg>
+          <span>閉じる</span>
+        </button>
+      </div>
+    </div>
+    <div id="diffBody" class="diff-body">
+      <div class="diff-empty">変更ファイル、またはコミット内のファイルをクリックすると差分が表示されます。</div>
+    </div>
+  </div>
+
+  <script>
+(() => {
+  function getInvoke() {
+    if (window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === 'function') {
+      return window.__TAURI__.core.invoke;
+    }
+    if (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === 'function') {
+      return window.__TAURI_INTERNALS__.invoke;
+    }
+    return null;
+  }
+
+  function getListen() {
+    if (window.__TAURI__ && window.__TAURI__.event && typeof window.__TAURI__.event.listen === 'function') {
+      return window.__TAURI__.event.listen;
+    }
+    return null;
+  }
+
+  const invoke = (cmd, args) => {
+    const fn = getInvoke();
+    return fn ? fn(cmd, args) : Promise.resolve();
+  };
+
+  let currentDiff = null;
+  let diffMode = 'unified';
+  let currentSide = 'left';
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function renderDiff() {
+    const titleEl = document.getElementById('diffTitle');
+    const statsEl = document.getElementById('diffStats');
+    const bodyEl = document.getElementById('diffBody');
+
+    if (!currentDiff) {
+      titleEl.textContent = 'ファイルを選択してください';
+      statsEl.innerHTML = '';
+      bodyEl.innerHTML = '<div class="diff-empty">変更ファイル、またはコミット内のファイルをクリックすると差分が表示されます。</div>';
+      return;
+    }
+
+    titleEl.textContent = currentDiff.title || '';
+    statsEl.innerHTML = `<span class="add">+${currentDiff.additions || 0}</span><span class="del">-${currentDiff.deletions || 0}</span>`;
+
+    if (currentDiff.isBinary) {
+      bodyEl.innerHTML = '<div class="diff-empty">バイナリファイルのためテキスト差分を表示できません。</div>';
+      return;
+    }
+
+    if (!currentDiff.hunks || currentDiff.hunks.length === 0) {
+      bodyEl.innerHTML = '<div class="diff-empty">差分はありません。</div>';
+      return;
+    }
+
+    let html = '';
+    currentDiff.hunks.forEach((hunk) => {
+      html += `<div class="diff-hunk">${escapeHtml(hunk.header)}</div>`;
+      if (diffMode === 'unified') {
+        hunk.lines.forEach((l) => {
+          const sign = l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' ';
+          html += `<div class="diff-line ${l.kind}">
+            <span class="diff-ln">${l.oldLine ?? ''}</span>
+            <span class="diff-ln">${l.newLine ?? ''}</span>
+            <span class="diff-sign">${sign}</span>
+            <span>${escapeHtml(l.text)}</span>
+          </div>`;
+        });
+      } else {
+        hunk.lines.forEach((l) => {
+          if (l.kind === 'ctx') {
+            html += `<div class="diff-line split">
+              <span class="diff-ln">${l.oldLine ?? ''}</span>
+              <span class="split-cell ctx-l">${escapeHtml(l.text)}</span>
+              <span class="diff-ln">${l.newLine ?? ''}</span>
+              <span class="split-cell">${escapeHtml(l.text)}</span>
+            </div>`;
+          } else if (l.kind === 'del') {
+            html += `<div class="diff-line split">
+              <span class="diff-ln">${l.oldLine ?? ''}</span>
+              <span class="split-cell del">- ${escapeHtml(l.text)}</span>
+              <span class="diff-ln"></span>
+              <span class="split-cell"></span>
+            </div>`;
+          } else {
+            html += `<div class="diff-line split">
+              <span class="diff-ln"></span>
+              <span class="split-cell ctx-l"></span>
+              <span class="diff-ln">${l.newLine ?? ''}</span>
+              <span class="split-cell add">+ ${escapeHtml(l.text)}</span>
+            </div>`;
+          }
+        });
+      }
+    });
+
+    bodyEl.innerHTML = html;
+    bodyEl.scrollTop = 0;
+  }
+
+  function updateSideLabel(side) {
+    currentSide = side === 'right' ? 'right' : 'left';
+    document.getElementById('diffSideLabel').textContent = currentSide === 'left' ? '左側' : '右側';
+  }
+
+  document.getElementById('btnUnified').addEventListener('click', () => {
+    diffMode = 'unified';
+    document.getElementById('btnUnified').classList.add('active');
+    document.getElementById('btnSplit').classList.remove('active');
+    renderDiff();
+  });
+
+  document.getElementById('btnSplit').addEventListener('click', () => {
+    diffMode = 'split';
+    document.getElementById('btnSplit').classList.add('active');
+    document.getElementById('btnUnified').classList.remove('active');
+    renderDiff();
+  });
+
+  document.getElementById('btnFlipDiff').addEventListener('click', async () => {
+    const next = currentSide === 'left' ? 'right' : 'left';
+    updateSideLabel(next);
+    await invoke('show_diff_window', { diff: null, side: next });
+  });
+
+  document.getElementById('btnCloseDiff').addEventListener('click', () => {
+    invoke('hide_diff_window');
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      invoke('hide_diff_window');
+    }
+  });
+
+  const listen = getListen();
+  if (listen) {
+    listen('diff-data', (event) => {
+      currentDiff = event.payload;
+      renderDiff();
+    });
+    listen('diff-side', (event) => {
+      updateSideLabel(event.payload);
+    });
+  }
+})();
+  </script>
+</body>
+</html>

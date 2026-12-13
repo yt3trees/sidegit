@@ -1,0 +1,21 @@
+[package]
+name = "sidegit"
+version = "0.1.0"
+description = "Lightweight always-on-top Git sidebar client built with Rust and Tauri v2"
+authors = ["SideGit"]
+edition = "2021"
+
+[lib]
+name = "sidegit_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["process", "rt-multi-thread", "sync", "time"] }
+notify = "6"
