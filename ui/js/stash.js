@@ -280,7 +280,7 @@
       if (choice !== 'drop') return;
     }
     try {
-      await invoke(`stash_${act}`, { repoPath: repo, index: st.index });
+      await invoke(`stash_${act}`, { repoPath: repo, index: st.index, sha: st.sha });
       state.commitFilesCache.delete(st.sha);
       expanded.delete(st.sha);
       await G.refreshAll(true);

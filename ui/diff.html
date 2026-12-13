@@ -154,7 +154,7 @@
       const isStaged = ctx.group === 's';
       $('btnStageToggle').textContent = isStaged ? 'Unstage' : 'Stage';
       $('btnStageToggle').title = isStaged ? 'ステージを解除' : 'ステージに追加 (git add)';
-      $('btnDiscardDiff').hidden = isStaged;
+      $('btnDiscardDiff').hidden = isStaged || Boolean(ctx.conflicted);
     } else {
       workActions.hidden = true;
     }

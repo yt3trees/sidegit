@@ -24,7 +24,7 @@
         pendingScroll = null;
         if (ctx && ctx.path === p.path && Date.now() - p.at < 8000) body.scrollTop = p.top;
       }
-      if (!ctx || ctx.kind !== 'work' || diff.isBinary || !diff.hunks || diff.hunks.length === 0) return;
+      if (!ctx || ctx.kind !== 'work' || ctx.conflicted || diff.isBinary || !diff.hunks || diff.hunks.length === 0) return;
       const staged = ctx.group === 's';
       const untracked = Boolean(ctx.untracked);
 

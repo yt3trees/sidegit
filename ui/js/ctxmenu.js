@@ -81,6 +81,13 @@
     return `${base}\\${rel.replace(/\//g, '\\')}`;
   };
 
+  // .gitignore のパターンとして特別な意味を持つ文字をエスケープする (ファイル名をそのまま一致させる)
+  function ignoreEscape(text) {
+    let t = text.replace(/[\\*?[\]]/g, (c) => `\\${c}`);
+    if (/^[#!]/.test(t)) t = `\\${t}`;
+    return t.replace(/ +$/, (sp) => sp.replace(/ /g, '\\ '));
+  }
+
   async function addIgnore(pattern) {
     try {
       const added = await invoke('ctx_add_to_gitignore', { repoPath: state.currentRepo, pattern });
@@ -123,16 +130,16 @@
     items.push({ label: '絶対パスをコピー', action: async () => { await copyText(joinAbs(path)); showToast('絶対パスをコピーしました', 'success'); } });
     if (f.workStatus === 'U' && !staged) {
       items.push({ separator: true });
-      items.push({ label: '.gitignore に追加', action: () => addIgnore(`/${path}`) });
+      items.push({ label: '.gitignore に追加', action: () => addIgnore(`/${ignoreEscape(path)}`) });
       const slash = path.lastIndexOf('/');
       if (slash > 0) {
         const dir = path.slice(0, slash);
-        items.push({ label: `.gitignore に追加 (フォルダ: /${dir}/)`, action: () => addIgnore(`/${dir}/`) });
+        items.push({ label: `.gitignore に追加 (フォルダ: /${dir}/)`, action: () => addIgnore(`/${ignoreEscape(dir)}/`) });
       }
       const name = slash >= 0 ? path.slice(slash + 1) : path;
       const dot = name.lastIndexOf('.');
       if (dot > 0 && dot < name.length - 1) {
-        items.push({ label: `.gitignore に追加 (拡張子: *${name.slice(dot)})`, action: () => addIgnore(`*${name.slice(dot)}`) });
+        items.push({ label: `.gitignore に追加 (拡張子: *${name.slice(dot)})`, action: () => addIgnore(`*${ignoreEscape(name.slice(dot))}`) });
       }
     }
     return items;

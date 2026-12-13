@@ -114,9 +114,25 @@ async fn conflict_error(repo_path: &str, err: String, op: &str) -> String {
     }
 }
 
-#[tauri::command]
-pub async fn stash_pop(repo_path: String, index: usize) -> Result<String, String> {
+/// stash@{index} が UI に表示していたスタッシュ (sha) と同じかを確かめてから参照名を返す。
+/// 一覧が古いまま操作して、別のスタッシュを消してしまうのを防ぐ
+async fn verified_stash_ref(repo_path: &str, index: usize, sha: Option<&str>) -> Result<String, String> {
     let r = format!("stash@{{{index}}}");
+    if let Some(expected) = sha.map(str::trim).filter(|s| !s.is_empty()) {
+        let actual = run_git(repo_path, &["rev-parse", "--verify", "--quiet", &r])
+            .await
+            .map(|o| o.trim().to_string())
+            .unwrap_or_default();
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err("スタッシュの一覧が更新されています。一覧を開き直してからもう一度操作してください".to_string());
+        }
+    }
+    Ok(r)
+}
+
+#[tauri::command]
+pub async fn stash_pop(repo_path: String, index: usize, sha: Option<String>) -> Result<String, String> {
+    let r = verified_stash_ref(&repo_path, index, sha.as_deref()).await?;
     match run_git(&repo_path, &["stash", "pop", &r]).await {
         Ok(o) => Ok(o),
         Err(e) => Err(conflict_error(&repo_path, e, "復元 (pop)").await),
@@ -124,8 +140,8 @@ pub async fn stash_pop(repo_path: String, index: usize) -> Result<String, String
 }
 
 #[tauri::command]
-pub async fn stash_apply(repo_path: String, index: usize) -> Result<String, String> {
-    let r = format!("stash@{{{index}}}");
+pub async fn stash_apply(repo_path: String, index: usize, sha: Option<String>) -> Result<String, String> {
+    let r = verified_stash_ref(&repo_path, index, sha.as_deref()).await?;
     match run_git(&repo_path, &["stash", "apply", &r]).await {
         Ok(o) => Ok(o),
         Err(e) => Err(conflict_error(&repo_path, e, "適用 (apply)").await),
@@ -133,8 +149,8 @@ pub async fn stash_apply(repo_path: String, index: usize) -> Result<String, Stri
 }
 
 #[tauri::command]
-pub async fn stash_drop(repo_path: String, index: usize) -> Result<String, String> {
-    let r = format!("stash@{{{index}}}");
+pub async fn stash_drop(repo_path: String, index: usize, sha: Option<String>) -> Result<String, String> {
+    let r = verified_stash_ref(&repo_path, index, sha.as_deref()).await?;
     run_git(&repo_path, &["stash", "drop", &r]).await
 }
 

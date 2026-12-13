@@ -25,6 +25,8 @@ pub struct FileChange {
     pub work_status: String,
     pub staged: bool,
     pub unstaged: bool,
+    /// マージ等の競合が未解消 (porcelain v2 の "u" 行)。work_status は "!" になる
+    pub conflicted: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -37,6 +39,8 @@ pub struct RepoStatus {
     pub ahead: u32,
     pub behind: u32,
     pub changes: Vec<FileChange>,
+    /// 進行中の操作: "merge" | "cherry-pick" | "revert" (なければ None)
+    pub operation: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -156,7 +160,9 @@ fn split_path_parts(rel_path: &str) -> (String, String) {
 }
 
 pub async fn get_repo_status(repo_path: &str) -> Result<RepoStatus, String> {
-    let out = run_git(repo_path, &["status", "--porcelain=v2", "--branch", "-uall"]).await?;
+    // --no-optional-locks: status が .git/index を書き換えないようにする。書き換えると監視イベントになり、
+    // 再読み込み → status → 書き換え … と更新が止まらなくなる (他の git 操作とのロック競合も避けられる)
+    let out = run_git(repo_path, &["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-uall"]).await?;
 
     let mut branch = String::from("HEAD");
     let mut upstream: Option<String> = None;
@@ -189,7 +195,26 @@ pub async fn get_repo_status(repo_path: &str) -> Result<RepoStatus, String> {
                 work_status: "U".to_string(),
                 staged: false,
                 unstaged: true,
+                conflicted: false,
             });
+        } else if let Some(rest) = line.strip_prefix("u ") {
+            // u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>
+            let parts: Vec<&str> = rest.splitn(10, ' ').collect();
+            if parts.len() == 10 {
+                let path = parts[9].to_string();
+                let (name, dir) = split_path_parts(&path);
+                changes.push(FileChange {
+                    path,
+                    name,
+                    dir,
+                    status: "!".to_string(),
+                    index_status: ".".to_string(),
+                    work_status: "!".to_string(),
+                    staged: false,
+                    unstaged: true,
+                    conflicted: true,
+                });
+            }
         } else if line.starts_with("1 ") || line.starts_with("2 ") {
             let parts: Vec<&str> = line.splitn(if line.starts_with("2 ") { 10 } else { 9 }, ' ').collect();
             if parts.len() >= 9 {
@@ -216,6 +241,7 @@ pub async fn get_repo_status(repo_path: &str) -> Result<RepoStatus, String> {
                     work_status: y.to_string(),
                     staged,
                     unstaged,
+                    conflicted: false,
                 });
             }
         }
@@ -227,6 +253,8 @@ pub async fn get_repo_status(repo_path: &str) -> Result<RepoStatus, String> {
         .unwrap_or("Repository")
         .to_string();
 
+    let operation = detect_operation(repo_path).await;
+
     Ok(RepoStatus {
         repo_path: repo_path.to_string(),
         repo_name,
@@ -235,7 +263,18 @@ pub async fn get_repo_status(repo_path: &str) -> Result<RepoStatus, String> {
         ahead,
         behind,
         changes,
+        operation,
     })
+}
+
+/// マージ / cherry-pick / revert の途中かを .git 内のファイルで判定する (worktree にも対応)
+async fn detect_operation(repo_path: &str) -> Option<String> {
+    let git_dir = run_git(repo_path, &["rev-parse", "--absolute-git-dir"]).await.ok()?;
+    let git_dir = Path::new(git_dir.trim());
+    [("MERGE_HEAD", "merge"), ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert")]
+        .iter()
+        .find(|(f, _)| git_dir.join(f).is_file())
+        .map(|(_, op)| op.to_string())
 }
 
 pub async fn stage_file(repo_path: &str, file_path: &str) -> Result<(), String> {
@@ -243,10 +282,15 @@ pub async fn stage_file(repo_path: &str, file_path: &str) -> Result<(), String> 
     Ok(())
 }
 
+async fn has_head(repo_path: &str) -> bool {
+    run_git(repo_path, &["rev-parse", "--verify", "--quiet", "HEAD"]).await.is_ok()
+}
+
 pub async fn unstage_file(repo_path: &str, file_path: &str) -> Result<(), String> {
-    let res = run_git(repo_path, &["restore", "--staged", "--", file_path]).await;
-    if res.is_err() {
-        // 初回コミット前 (HEAD が無いリポジトリ) のフォールバック
+    if has_head(repo_path).await {
+        run_git(repo_path, &["restore", "--staged", "--", file_path]).await?;
+    } else {
+        // 初回コミット前 (HEAD が無いリポジトリ) はインデックスから外すしかない
         run_git(repo_path, &["rm", "--cached", "--", file_path]).await?;
     }
     Ok(())
@@ -258,9 +302,10 @@ pub async fn stage_all(repo_path: &str) -> Result<(), String> {
 }
 
 pub async fn unstage_all(repo_path: &str) -> Result<(), String> {
-    let res = run_git(repo_path, &["reset", "HEAD"]).await;
-    if res.is_err() {
-        run_git(repo_path, &["rm", "-r", "--cached", "."]).await?;
+    if has_head(repo_path).await {
+        run_git(repo_path, &["reset", "-q", "HEAD"]).await?;
+    } else {
+        run_git(repo_path, &["rm", "-r", "-q", "--cached", "."]).await?;
     }
     Ok(())
 }
@@ -268,6 +313,15 @@ pub async fn unstage_all(repo_path: &str) -> Result<(), String> {
 pub async fn discard_file(repo_path: &str, file_path: &str, is_untracked: bool) -> Result<(), String> {
     if is_untracked {
         run_git(repo_path, &["clean", "-fd", "--", file_path]).await?;
+        // git clean は入れ子のリポジトリ / worktree を消さずに成功を返すので、残っていればエラーにする
+        let full = Path::new(repo_path).join(file_path);
+        if full.exists() {
+            return Err(if full.is_dir() && full.join(".git").exists() {
+                "入れ子の Git リポジトリ (または worktree) は削除できません。必要ならエクスプローラーから削除してください".to_string()
+            } else {
+                "ファイルを削除できませんでした".to_string()
+            });
+        }
     } else {
         run_git(repo_path, &["checkout", "--", file_path]).await?;
     }
@@ -568,13 +622,35 @@ pub(crate) fn parse_unified_diff(title: String, raw_diff: &str) -> DiffResult {
     let mut current_hunk: Option<DiffHunk> = None;
     let mut old_ln = 0u32;
     let mut new_ln = 0u32;
+    let mut combined_prefix = 0usize;
 
     for line in raw_diff.lines() {
         if line.starts_with("Binary files ") || line.starts_with("GIT binary patch") {
             is_binary = true;
             continue;
         }
+        if line.starts_with("@@@") {
+            // 競合中のファイルなどの結合差分 (diff --cc): "@@@ -a,b -c,d +e,f @@@"。
+            // 各行の先頭には親の数だけ記号が付く
+            if let Some(h) = current_hunk.take() {
+                hunks.push(h);
+            }
+            let ats = line.chars().take_while(|&c| c == '@').count();
+            combined_prefix = ats.saturating_sub(1).max(1);
+            new_ln = line
+                .split_whitespace()
+                .find(|p| p.starts_with('+'))
+                .and_then(|p| p.trim_start_matches('+').split(',').next())
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(1);
+            current_hunk = Some(DiffHunk {
+                header: line.to_string(),
+                lines: Vec::new(),
+            });
+            continue;
+        }
         if line.starts_with("@@ ") {
+            combined_prefix = 0;
             if let Some(h) = current_hunk.take() {
                 hunks.push(h);
             }
@@ -598,6 +674,42 @@ pub(crate) fn parse_unified_diff(title: String, raw_diff: &str) -> DiffResult {
                 header: line.to_string(),
                 lines: Vec::new(),
             });
+            continue;
+        }
+
+        if combined_prefix > 0 {
+            if let Some(hunk) = current_hunk.as_mut() {
+                if line.len() < combined_prefix || !line.is_char_boundary(combined_prefix) {
+                    continue;
+                }
+                let (marks, content) = line.split_at(combined_prefix);
+                if !marks.chars().all(|c| c == ' ' || c == '+' || c == '-') {
+                    continue;
+                }
+                if marks.contains('-') {
+                    deletions += 1;
+                    hunk.lines.push(DiffLine {
+                        kind: "del".to_string(),
+                        old_line: None,
+                        new_line: None,
+                        text: content.to_string(),
+                    });
+                } else {
+                    let kind = if marks.contains('+') {
+                        additions += 1;
+                        "add"
+                    } else {
+                        "ctx"
+                    };
+                    hunk.lines.push(DiffLine {
+                        kind: kind.to_string(),
+                        old_line: None,
+                        new_line: Some(new_ln),
+                        text: content.to_string(),
+                    });
+                    new_ln += 1;
+                }
+            }
             continue;
         }
 
@@ -733,20 +845,12 @@ pub async fn get_working_diff(
         });
     }
 
+    // ステージ済み / 未ステージのどちらかの差分だけを返す (もう一方へは切り替えない。
+    // 切り替えるとラベルと中身が食い違い、hunk 操作も失敗する)
     let raw = if staged {
-        let staged_diff = run_git(repo_path, &["diff", "--cached", "--", file_path]).await?;
-        if staged_diff.trim().is_empty() {
-            run_git(repo_path, &["diff", "--", file_path]).await?
-        } else {
-            staged_diff
-        }
+        run_git(repo_path, &["diff", "--cached", "--", file_path]).await?
     } else {
-        let wt_diff = run_git(repo_path, &["diff", "--", file_path]).await?;
-        if wt_diff.trim().is_empty() {
-            run_git(repo_path, &["diff", "--cached", "--", file_path]).await?
-        } else {
-            wt_diff
-        }
+        run_git(repo_path, &["diff", "--", file_path]).await?
     };
 
     Ok(parse_unified_diff(file_path.to_string(), &raw))
@@ -765,4 +869,28 @@ pub async fn get_commit_file_diff(
 
     let short = &hash[..hash.len().min(7)];
     Ok(parse_unified_diff(format!("{short} · {file_path}"), &raw))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_combined_diff_of_conflicted_file() {
+        let raw = "diff --cc f\nindex 1,2..0\n--- a/f\n+++ b/f\n@@@ -1,1 -1,1 +1,5 @@@\n++<<<<<<< HEAD\n +c\n++=======\n+ b\n++>>>>>>> b\n";
+        let d = parse_unified_diff("f".into(), raw);
+        assert_eq!(d.hunks.len(), 1);
+        let kinds: Vec<&str> = d.hunks[0].lines.iter().map(|l| l.kind.as_str()).collect();
+        assert_eq!(kinds, ["add", "add", "add", "add", "add"]);
+        assert_eq!(d.hunks[0].lines[1].text, "c");
+        assert_eq!(d.hunks[0].lines[0].new_line, Some(1));
+    }
+
+    #[test]
+    fn plain_diff_still_parses() {
+        let raw = "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n+B\n";
+        let d = parse_unified_diff("f".into(), raw);
+        assert_eq!((d.additions, d.deletions), (1, 1));
+        assert_eq!(d.hunks[0].lines[2].new_line, Some(2));
+    }
 }

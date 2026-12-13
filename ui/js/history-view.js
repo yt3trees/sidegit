@@ -2,7 +2,7 @@
 // Data is fetched by the main window (js/history.js) and delivered via the diff-data payload (`view`).
 (function (global) {
   const esc = (s) => String(s == null ? '' : s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
   function rel(ts) {
     if (!ts) return '';

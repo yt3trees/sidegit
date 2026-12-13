@@ -1,6 +1,6 @@
 // Feature module: ctxmenu - ファイル行 / コミット行のコンテキストメニュー用コマンド
 use crate::git::run_git;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 fn valid_rev(s: &str) -> Result<(), String> {
     if !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -18,11 +18,19 @@ fn valid_name(s: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// リポジトリ内の相対パスだけを受け付ける (絶対パス・ドライブ指定・".." は拒否)
 fn abs_path(repo_path: &str, rel: &str) -> Result<PathBuf, String> {
-    if rel.split(['/', '\\']).any(|p| p == "..") {
+    let normalized = rel.replace('/', "\\");
+    if normalized.is_empty() || normalized.contains(':') {
         return Err("不正なパスです".into());
     }
-    Ok(PathBuf::from(repo_path).join(rel.replace('/', "\\")))
+    let ok = Path::new(&normalized)
+        .components()
+        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    if !ok {
+        return Err("不正なパスです".into());
+    }
+    Ok(PathBuf::from(repo_path).join(normalized))
 }
 
 #[tauri::command]
@@ -50,10 +58,9 @@ pub fn ctx_open_default(repo_path: String, file_path: String) -> Result<(), Stri
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("cmd")
-            .raw_arg(format!("/C start \"\" \"{}\"", p.display()))
-            .creation_flags(0x0800_0000)
+        // cmd /C start を経由すると %VAR% が展開されるため、explorer に直接渡して既定のアプリで開く
+        std::process::Command::new("explorer")
+            .arg(&p)
             .spawn()
             .map_err(|e| e.to_string())?;
     }
@@ -173,4 +180,17 @@ pub async fn ctx_reset_to(repo_path: String, hash: String, mode: String) -> Resu
         _ => return Err("不正なリセットモードです".into()),
     };
     run_git(&repo_path, &["reset", flag, &hash]).await.map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::abs_path;
+
+    #[test]
+    fn rejects_paths_outside_repo() {
+        for bad in ["C:\\Windows\\notepad.exe", "C:foo", "\\\\server\\share\\x", "\\x", "/x", "a/../../x", ".."] {
+            assert!(abs_path("C:\\repo", bad).is_err(), "{bad}");
+        }
+        assert!(abs_path("C:\\repo", "src/a b.txt").is_ok());
+    }
 }

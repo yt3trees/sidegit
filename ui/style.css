@@ -1310,6 +1310,7 @@ body.is-mini .sidebar {
 .st-U, .st-A { color: #7ee787; }
 .st-M, .st-R, .st-C { color: #e2c08d; }
 .st-D { color: var(--red); }
+.st-conflict { color: var(--red); font-weight: 700; }
 
 /* Resizable splitter */
 .splitter {

@@ -328,7 +328,9 @@ const STORAGE_KEY = 'sidegit.repos.v1';
 const LOG_PAGE = 60;
 const AUTO_FETCH_MS = 5 * 60 * 1000;
 
-const STATUS_LABELS = { M: '変更', A: '追加', D: '削除', R: '名前変更', C: 'コピー', U: '未追跡', T: '種別変更' };
+const STATUS_LABELS = { M: '変更', A: '追加', D: '削除', R: '名前変更', C: 'コピー', U: '未追跡', T: '種別変更', '!': '競合' };
+const OPERATION_LABELS = { merge: 'マージ', 'cherry-pick': 'cherry-pick', revert: 'revert' };
+const statusClass = (code) => (code === '!' ? 'conflict' : code);
 
 const state = {
   repos: [],
@@ -853,7 +855,16 @@ function normalizeChanges(changes) {
 const stagedChanges = () => (state.status ? state.status.changes.filter((c) => c.indexStatus !== '.') : []);
 const unstagedChanges = () => (state.status ? state.status.changes.filter((c) => c.workStatus !== '.') : []);
 
-async function refreshAll(silent = false) {
+let refreshSeq = 0;
+let latestRefresh = Promise.resolve();
+// 更新が重なったときは最後に始まったものだけを描画し、古い呼び出しはその完了を待って返る
+function refreshAll(silent = false) {
+  const p = runRefresh(silent, ++refreshSeq);
+  latestRefresh = p;
+  return p;
+}
+
+async function runRefresh(silent, seq) {
   if (!hasRepo()) {
     state.status = null;
     state.commits = [];
@@ -867,6 +878,7 @@ async function refreshAll(silent = false) {
       invoke('get_commit_log', { repoPath: repo, limit: state.logLimit }),
     ]);
     if (repo !== state.currentRepo) return; // switched while loading
+    if (seq !== refreshSeq) return latestRefresh; // 後から始まった更新があれば、古い結果で上書きしない
     status.changes = normalizeChanges(status.changes);
     state.status = status;
     state.commits = commits;
@@ -972,6 +984,7 @@ function buildFileRow(f, group) {
   const key = `work:${group}:${f.path}`;
   const code = group === 's' ? f.indexStatus : f.workStatus;
   const staged = group === 's';
+  const conflicted = !staged && f.workStatus === '!';
   const row = document.createElement('div');
   row.className = `file-row nav-row${staged ? ' staged' : ''}${state.selectedDiffKey === key ? ' active' : ''}`;
   row.tabIndex = 0;
@@ -981,13 +994,15 @@ function buildFileRow(f, group) {
   row._file = f;
   row.setAttribute('role', 'button');
   row.setAttribute('aria-label', `${f.path} (${statusTitle(code)}${staged ? '、ステージ済み' : ''})`);
-  row.title = `${f.path}\nクリック: Diff を表示 / Space: ${staged ? 'ステージ解除' : 'ステージ'}${staged ? '' : ' / Delete: 変更を破棄'}`;
+  row.title = conflicted
+    ? `${f.path}\n競合しています。ファイルを編集して解消したら「＋」でステージ (解消済みにする) してください`
+    : `${f.path}\nクリック: Diff を表示 / Space: ${staged ? 'ステージ解除' : 'ステージ'}${staged ? '' : ' / Delete: 変更を破棄'}`;
   row.innerHTML = `
     ${fileBadge(f.name)}
     <span class="file-name">${escapeHtml(f.name)}</span>
     <span class="file-dir">${escapeHtml(f.dir)}</span>
     <span class="row-actions">
-      ${staged ? '' : `<button type="button" class="row-action discard-btn" tabindex="-1" title="変更を破棄" aria-label="変更を破棄">
+      ${staged || conflicted ? '' : `<button type="button" class="row-action discard-btn" tabindex="-1" title="変更を破棄" aria-label="変更を破棄">
         <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6.5h6a3 3 0 0 1 0 6H7"/><path d="M6 4L3.5 6.5 6 9"/></svg>
       </button>`}
       <button type="button" class="row-action stage-btn" tabindex="-1" title="${staged ? '変更をステージ解除' : '変更をステージ'}" aria-label="${staged ? '変更をステージ解除' : '変更をステージ'}">
@@ -996,13 +1011,13 @@ function buildFileRow(f, group) {
           : '<svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>'}
       </button>
     </span>
-    <span class="file-status st-${escapeHtml(code)}" title="${escapeHtml(statusTitle(code))}">${escapeHtml(code)}</span>
+    <span class="file-status st-${escapeHtml(statusClass(code))}" title="${escapeHtml(statusTitle(code))}">${escapeHtml(code)}</span>
   `;
 
   row._actions = {
     open: () => openWorkingDiff(f, group),
     toggleStage: () => (staged ? unstageFile(f) : stageFile(f)),
-    discard: staged ? null : () => discardFile(f),
+    discard: staged || conflicted ? null : () => discardFile(f),
   };
 
   row.querySelector('.stage-btn').addEventListener('click', (e) => {
@@ -1116,10 +1131,13 @@ function updateCommitState() {
   const amend = state.amendMode;
   $('amendBanner').hidden = !amend;
   const stagedCount = stagedChanges().length;
+  const conflictCount = state.status ? state.status.changes.filter((c) => c.workStatus === '!').length : 0;
+  const operation = state.status && state.status.operation;
   const btn = $('btnCommit');
   let reason = '';
   if (!hasRepo()) reason = 'リポジトリを開いてください';
-  else if (!amend && stagedCount === 0) reason = unstagedChanges().length > 0 ? 'ステージされたファイルがありません。行の「＋」でステージしてください' : 'コミットする変更がありません';
+  else if (conflictCount > 0) reason = `競合が ${conflictCount} 件あります。解消して「＋」でステージしてください`;
+  else if (!amend && stagedCount === 0 && !operation) reason = unstagedChanges().length > 0 ? 'ステージされたファイルがありません。行の「＋」でステージしてください' : 'コミットする変更がありません';
   else if (!msg.trim()) reason = 'コミットメッセージを入力してください';
 
   const busy = state.busy.has('commit');
@@ -1129,6 +1147,7 @@ function updateCommitState() {
 
   let label = 'コミット';
   if (amend) label = stagedCount > 0 ? `${stagedCount}件を加えてコミットを修正` : 'コミットを修正';
+  else if (operation) label = `${OPERATION_LABELS[operation] || operation}をコミット`;
   else if (stagedCount > 0) label = `${stagedCount}件をコミット`;
   $('commitLabel').textContent = label;
 }
@@ -1422,7 +1441,7 @@ function renderGraph() {
           fRow.innerHTML = `
             <span class="file-name">${escapeHtml(cf.name)}</span>
             <span class="file-dir">${escapeHtml(cf.dir)}</span>
-            <span class="file-status st-${escapeHtml(cf.status)}" title="${escapeHtml(statusTitle(cf.status))}">${escapeHtml(cf.status)}</span>
+            <span class="file-status st-${escapeHtml(statusClass(cf.status))}" title="${escapeHtml(statusTitle(cf.status))}">${escapeHtml(cf.status)}</span>
           `;
           fRow._actions = { open: () => openCommitFileDiff(c, cf) };
           fRow.addEventListener('click', (e) => {
@@ -1598,7 +1617,8 @@ async function openWorkingDiff(file, group) {
       staged: group === 's',
       isUntracked: untracked,
     });
-    await showDiff(diff, { kind: 'work', group, path: file.path, untracked, label: group === 's' ? 'ステージ済み' : (untracked ? '未追跡' : '未ステージ') });
+    const conflicted = group === 'u' && file.workStatus === '!';
+    await showDiff(diff, { kind: 'work', group, path: file.path, untracked, conflicted, label: group === 's' ? 'ステージ済み' : (conflicted ? '競合' : (untracked ? '未追跡' : '未ステージ')) });
   } catch (err) {
     showError(err);
   }
@@ -1649,7 +1669,7 @@ async function handleDiffRequest(req) {
     }
     case 'discard': {
       const f = findChange();
-      if (!f) break;
+      if (!f || f.workStatus === '!') break;
       const items = navItems();
       const idx = items.findIndex((i) => i.key === key);
       const ok = await discardFile(f);

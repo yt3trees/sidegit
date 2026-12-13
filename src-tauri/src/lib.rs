@@ -8,9 +8,10 @@ mod ext_search;
 mod ext_dashboard;
 
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -1034,6 +1035,10 @@ async fn pick_repo_folder(app: AppHandle, window: WebviewWindow) -> Result<Optio
 
 #[tauri::command]
 fn open_in_explorer(path: String) -> Result<(), String> {
+    // explorer にファイルを渡すと実行されてしまうため、フォルダだけを受け付ける
+    if !Path::new(&path).is_dir() {
+        return Err("フォルダが見つかりません".to_string());
+    }
     #[cfg(windows)]
     {
         std::process::Command::new("explorer")
@@ -1093,6 +1098,105 @@ fn set_always_on_top(app: AppHandle, pinned: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// 監視イベントの通知間隔。間隔内に来たイベントは捨てずに、間隔の終わりにまとめて 1 回通知する
+const WATCH_THROTTLE: Duration = Duration::from_millis(450);
+
+struct WatchThrottle {
+    last: Instant,
+    pending: bool,
+}
+
+/// .gitignore で無視されるパスかを `git check-ignore` で調べる (ディレクトリ単位で結果をキャッシュ)
+struct IgnoreChecker {
+    root: PathBuf,
+    cache: Mutex<HashMap<PathBuf, bool>>,
+}
+
+impl IgnoreChecker {
+    fn check(&self, rel: &Path, is_dir: bool) -> bool {
+        if let Ok(cache) = self.cache.lock() {
+            if let Some(v) = cache.get(rel) {
+                return *v;
+            }
+        }
+        let mut arg = rel.to_string_lossy().replace('\\', "/");
+        if is_dir {
+            arg.push('/');
+        }
+        let mut cmd = std::process::Command::new("git");
+        cmd.args(["check-ignore", "-q", "--", &arg]).current_dir(&self.root);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        // 終了コード 0 = 無視される、1 = 無視されない、それ以外 (エラー) は無視しない扱い
+        let ignored = cmd.status().map(|st| st.code() == Some(0)).unwrap_or(false);
+        if let Ok(mut cache) = self.cache.lock() {
+            if cache.len() > 20_000 {
+                cache.clear();
+            }
+            cache.insert(rel.to_path_buf(), ignored);
+        }
+        ignored
+    }
+
+    fn is_ignored(&self, path: &Path) -> bool {
+        let Ok(rel) = path.strip_prefix(&self.root) else {
+            return false;
+        };
+        let comps: Vec<_> = rel.components().collect();
+        if comps.is_empty() {
+            return false;
+        }
+        if comps[0].as_os_str() == ".git" {
+            return false;
+        }
+        // 上位のディレクトリから順に調べ、無視されるディレクトリの中なら以降は調べない
+        let mut prefix = PathBuf::new();
+        for (i, c) in comps.iter().enumerate() {
+            prefix.push(c.as_os_str());
+            let is_last = i + 1 == comps.len();
+            let is_dir = !is_last || path.is_dir();
+            if self.check(&prefix, is_dir) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn clear(&self) {
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.clear();
+        }
+    }
+}
+
+fn emit_repo_changed_throttled(app: &AppHandle, throttle: &Arc<Mutex<WatchThrottle>>) {
+    let Ok(mut t) = throttle.lock() else {
+        return;
+    };
+    let elapsed = t.last.elapsed();
+    if elapsed >= WATCH_THROTTLE {
+        t.last = Instant::now();
+        drop(t);
+        let _ = app.emit("repo-changed", ());
+    } else if !t.pending {
+        t.pending = true;
+        let wait = WATCH_THROTTLE - elapsed;
+        let app = app.clone();
+        let throttle = throttle.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(wait);
+            if let Ok(mut t) = throttle.lock() {
+                t.pending = false;
+                t.last = Instant::now();
+            }
+            let _ = app.emit("repo-changed", ());
+        });
+    }
+}
+
 #[tauri::command]
 fn watch_repo(
     app: AppHandle,
@@ -1102,25 +1206,33 @@ fn watch_repo(
     let mut guard = state.watcher.lock().map_err(|e| e.to_string())?;
     *guard = None;
 
-    let last_emit = Mutex::new(Instant::now() - Duration::from_secs(5));
+    let throttle = Arc::new(Mutex::new(WatchThrottle {
+        last: Instant::now() - Duration::from_secs(5),
+        pending: false,
+    }));
+    let checker = IgnoreChecker {
+        root: PathBuf::from(&repo_path),
+        cache: Mutex::new(HashMap::new()),
+    };
     let app_handle = app.clone();
 
     let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
         if let Ok(event) = res {
-            // .git/index.lock などの一時ファイル更新は無視する
+            // .gitignore が変わったら無視判定をやり直す
+            if event.paths.iter().any(|p| {
+                p.file_name().is_some_and(|n| n == ".gitignore") || p.ends_with(Path::new(".git").join("info").join("exclude"))
+            }) {
+                checker.clear();
+            }
+            // .git/index.lock などの一時ファイル・オブジェクト・ignore 対象 (target/ 等) の更新は無視する
             let ignored = event.paths.iter().all(|p| {
                 let s = p.to_string_lossy();
-                s.ends_with(".lock") || s.contains("\\.git\\objects\\")
+                s.ends_with(".lock") || s.contains("\\.git\\objects\\") || checker.is_ignored(p)
             });
             if ignored {
                 return;
             }
-            if let Ok(mut last) = last_emit.lock() {
-                if last.elapsed() >= Duration::from_millis(450) {
-                    *last = Instant::now();
-                    let _ = app_handle.emit("repo-changed", ());
-                }
-            }
+            emit_repo_changed_throttled(&app_handle, &throttle);
         }
     })
     .map_err(|e| e.to_string())?;

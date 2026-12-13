@@ -12,6 +12,7 @@
   const dash = {
     summaries: new Map(), // path -> summary
     prevBehind: new Map(), // path -> behind (baseline for notifications)
+    prevRef: new Map(), // path -> "branch|upstream" (ブランチを切り替えたら基準を取り直す)
     open: false,
     fetching: false,
     lastTray: '',
@@ -47,11 +48,13 @@
     for (const sm of list) {
       dash.summaries.set(sm.path, sm);
       if (sm.error) continue;
+      const ref = `${sm.branch}|${sm.upstream}`;
       const pb = dash.prevBehind.get(sm.path);
-      if (pb === undefined || sm.behind < pb) dash.prevBehind.set(sm.path, sm.behind);
+      if (pb === undefined || sm.behind < pb || dash.prevRef.get(sm.path) !== ref) dash.prevBehind.set(sm.path, sm.behind);
+      dash.prevRef.set(sm.path, ref);
     }
     for (const p of Array.from(dash.summaries.keys())) {
-      if (!state.repos.includes(p)) { dash.summaries.delete(p); dash.prevBehind.delete(p); }
+      if (!state.repos.includes(p)) { dash.summaries.delete(p); dash.prevBehind.delete(p); dash.prevRef.delete(p); }
     }
     updateTray();
     if (dash.open) renderDashboard();
@@ -80,10 +83,12 @@
     }
     state.lastFetch.set(path, Date.now());
     const before = dash.prevBehind.get(path);
+    const refBefore = dash.prevRef.get(path);
     await refreshSummary([path]);
     const sm = dash.summaries.get(path);
     if (sm && !sm.error) {
-      if (notify && before !== undefined && sm.behind > before && notifyOn()) {
+      const sameRef = refBefore === `${sm.branch}|${sm.upstream}`;
+      if (notify && sameRef && before !== undefined && sm.behind > before && notifyOn()) {
         const n = sm.behind - before;
         const up = sm.upstream || `origin/${sm.branch}`;
         if (isTauri) invoke('notify_new_commits', { title: 'SideGit', body: `${basename(path)}: ${up} に新しいコミットが ${n} 件` }).catch(() => {});
