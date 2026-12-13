@@ -1,4 +1,11 @@
 mod git;
+mod ext_hunk;
+mod ext_stash;
+mod ext_branches;
+mod ext_ctxmenu;
+mod ext_history;
+mod ext_search;
+mod ext_dashboard;
 
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
