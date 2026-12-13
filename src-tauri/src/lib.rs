@@ -1,10 +1,11 @@
 mod git;
 
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
@@ -19,6 +20,27 @@ mod win_native {
     const CAPTION_DARK_COLORREF: u32 = 0x0022_1B16; // #161b22
     const SWP_NOZORDER: u32 = 0x0004;
     const SWP_NOACTIVATE: u32 = 0x0010;
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    const EVENT_MODIFY_STATE: u32 = 0x0002;
+    const INFINITE: u32 = 0xFFFF_FFFF;
+    const WAIT_OBJECT_0: u32 = 0;
+    const ASFW_ANY: u32 = 0xFFFF_FFFF;
+
+    const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as isize;
+    const KEY_READ: u32 = 0x20019;
+    const KEY_SET_VALUE: u32 = 0x0002;
+    const REG_SZ: u32 = 1;
+    const ERROR_SUCCESS: i32 = 0;
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
+
+    const SINGLE_INSTANCE_MUTEX: &str = "Local\\SideGit_SingleInstance_Mutex_v1";
+    const SHOW_WINDOW_EVENT: &str = "Local\\SideGit_ShowWindow_Event_v1";
+    const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    const RUN_VALUE_NAME: &str = "SideGit";
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
 
     #[link(name = "dwmapi")]
     extern "system" {
@@ -41,6 +63,258 @@ mod win_native {
             cy: i32,
             u_flags: u32,
         ) -> i32;
+        fn AllowSetForegroundWindow(dw_process_id: u32) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(
+            lp_mutex_attributes: *const c_void,
+            b_initial_owner: i32,
+            lp_name: *const u16,
+        ) -> *mut c_void;
+        fn GetLastError() -> u32;
+        fn CreateEventW(
+            lp_event_attributes: *const c_void,
+            b_manual_reset: i32,
+            b_initial_state: i32,
+            lp_name: *const u16,
+        ) -> *mut c_void;
+        fn OpenEventW(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            lp_name: *const u16,
+        ) -> *mut c_void;
+        fn SetEvent(h_event: *mut c_void) -> i32;
+        fn WaitForSingleObject(h_handle: *mut c_void, dw_milliseconds: u32) -> u32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(
+            h_key: isize,
+            lp_sub_key: *const u16,
+            ul_options: u32,
+            sam_desired: u32,
+            phk_result: *mut isize,
+        ) -> i32;
+        fn RegQueryValueExW(
+            h_key: isize,
+            lp_value_name: *const u16,
+            lp_reserved: *mut u32,
+            lp_type: *mut u32,
+            lp_data: *mut u8,
+            lpcb_data: *mut u32,
+        ) -> i32;
+        fn RegSetValueExW(
+            h_key: isize,
+            lp_value_name: *const u16,
+            reserved: u32,
+            dw_type: u32,
+            lp_data: *const u8,
+            cb_data: u32,
+        ) -> i32;
+        fn RegDeleteValueW(h_key: isize, lp_value_name: *const u16) -> i32;
+        fn RegCloseKey(h_key: isize) -> i32;
+    }
+
+    pub struct SingleInstanceGuard {
+        mutex: *mut c_void,
+        event: *mut c_void,
+    }
+
+    unsafe impl Send for SingleInstanceGuard {}
+    unsafe impl Sync for SingleInstanceGuard {}
+
+    impl SingleInstanceGuard {
+        pub fn event_raw(&self) -> usize {
+            self.event as usize
+        }
+    }
+
+    impl Drop for SingleInstanceGuard {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.event.is_null() {
+                    let _ = CloseHandle(self.event);
+                }
+                if !self.mutex.is_null() {
+                    let _ = CloseHandle(self.mutex);
+                }
+            }
+        }
+    }
+
+    /// 既存インスタンスがあればそちらを表示要求して None を返す
+    pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+        let mutex_name = to_wide(SINGLE_INSTANCE_MUTEX);
+        let event_name = to_wide(SHOW_WINDOW_EVENT);
+        unsafe {
+            let mutex = CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr());
+            let err = GetLastError();
+            if err == ERROR_ALREADY_EXISTS {
+                if !mutex.is_null() {
+                    let _ = CloseHandle(mutex);
+                }
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                let ev = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
+                if !ev.is_null() {
+                    let _ = SetEvent(ev);
+                    let _ = CloseHandle(ev);
+                }
+                return None;
+            }
+            let event = CreateEventW(std::ptr::null(), 0, 0, event_name.as_ptr());
+            Some(SingleInstanceGuard { mutex, event })
+        }
+    }
+
+    pub fn spawn_show_listener(event_raw: usize, on_signal: impl Fn() + Send + 'static) {
+        if event_raw == 0 {
+            return;
+        }
+        std::thread::spawn(move || {
+            let ev = event_raw as *mut c_void;
+            loop {
+                let res = unsafe { WaitForSingleObject(ev, INFINITE) };
+                if res == WAIT_OBJECT_0 {
+                    on_signal();
+                } else {
+                    break;
+                }
+            }
+        });
+    }
+
+    pub fn get_autostart_enabled() -> Result<bool, String> {
+        let subkey = to_wide(RUN_SUBKEY);
+        let value_name = to_wide(RUN_VALUE_NAME);
+        let mut hkey: isize = 0;
+        let status = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                KEY_READ,
+                &mut hkey,
+            )
+        };
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(false);
+        }
+        if status != ERROR_SUCCESS {
+            return Err(format!("レジストリの読み取りに失敗しました (code {})", status));
+        }
+
+        let mut val_type: u32 = 0;
+        let mut byte_len: u32 = 0;
+        let q1 = unsafe {
+            RegQueryValueExW(
+                hkey,
+                value_name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut val_type,
+                std::ptr::null_mut(),
+                &mut byte_len,
+            )
+        };
+        if q1 == ERROR_FILE_NOT_FOUND {
+            unsafe {
+                let _ = RegCloseKey(hkey);
+            }
+            return Ok(false);
+        }
+        if q1 != ERROR_SUCCESS || byte_len == 0 {
+            unsafe {
+                let _ = RegCloseKey(hkey);
+            }
+            return Ok(false);
+        }
+
+        let mut buf: Vec<u8> = vec![0u8; byte_len as usize];
+        let q2 = unsafe {
+            RegQueryValueExW(
+                hkey,
+                value_name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut val_type,
+                buf.as_mut_ptr(),
+                &mut byte_len,
+            )
+        };
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+        if q2 != ERROR_SUCCESS {
+            return Ok(false);
+        }
+
+        let u16s: Vec<u16> = buf
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|&w| w != 0)
+            .collect();
+        let stored = String::from_utf16_lossy(&u16s);
+        let stored_trimmed = stored.trim().trim_matches('"');
+        let current_exe = std::env::current_exe()
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .to_string();
+
+        Ok(stored_trimmed.eq_ignore_ascii_case(current_exe.trim()))
+    }
+
+    pub fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
+        let subkey = to_wide(RUN_SUBKEY);
+        let value_name = to_wide(RUN_VALUE_NAME);
+        let mut hkey: isize = 0;
+        let status = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                KEY_SET_VALUE,
+                &mut hkey,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(format!("レジストリの書き込み準備に失敗しました (code {})", status));
+        }
+
+        let result = if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let cmd = format!("\"{}\"", exe.to_string_lossy());
+            let wide = to_wide(&cmd);
+            let bytes: Vec<u8> = wide.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let s = unsafe {
+                RegSetValueExW(
+                    hkey,
+                    value_name.as_ptr(),
+                    0,
+                    REG_SZ,
+                    bytes.as_ptr(),
+                    bytes.len() as u32,
+                )
+            };
+            if s == ERROR_SUCCESS {
+                Ok(true)
+            } else {
+                Err(format!("スタートアップ登録に失敗しました (code {})", s))
+            }
+        } else {
+            let s = unsafe { RegDeleteValueW(hkey, value_name.as_ptr()) };
+            if s == ERROR_SUCCESS || s == ERROR_FILE_NOT_FOUND {
+                Ok(false)
+            } else {
+                Err(format!("スタートアップ解除に失敗しました (code {})", s))
+            }
+        };
+
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+        result
     }
 
     pub fn disable_accent_border(hwnd: *mut c_void) {
@@ -62,6 +336,29 @@ mod win_native {
         }
     }
 
+    pub fn set_dock_chrome(hwnd: *mut c_void, docked: bool) {
+        const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+        const DWMWCP_DEFAULT: u32 = 0;
+        const DWMWCP_DONOTROUND: u32 = 1;
+        const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+        let corner = if docked { DWMWCP_DONOTROUND } else { DWMWCP_DEFAULT };
+        let border = if docked { DWMWA_COLOR_NONE } else { BORDER_DARK_COLORREF };
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corner as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                &border as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+
     pub fn set_bounds_atomic(hwnd: *mut c_void, x: i32, y: i32, w: i32, h: i32) {
         unsafe {
             let _ = SetWindowPos(
@@ -77,27 +374,213 @@ mod win_native {
     }
 }
 
-fn apply_bounds(window: &WebviewWindow, x: f64, y: f64, w: f64, h: f64, scale: f64) -> Result<(), String> {
-    let px = (x * scale).round() as i32;
-    let py = (y * scale).round() as i32;
-    let pw = (w * scale).round() as i32;
-    let ph = (h * scale).round() as i32;
+fn apply_physical_bounds(window: &WebviewWindow, x: i32, y: i32, w: u32, h: u32) -> Result<(), String> {
+    let pw = w.max(1) as i32;
+    let ph = h.max(1) as i32;
 
     #[cfg(windows)]
     {
         if let Ok(hwnd) = window.hwnd() {
-            win_native::set_bounds_atomic(hwnd.0, px, py, pw, ph);
+            win_native::set_bounds_atomic(hwnd.0, x, y, pw, ph);
             return Ok(());
         }
     }
 
     window
-        .set_size(tauri::PhysicalSize::new(pw.max(1) as u32, ph.max(1) as u32))
+        .set_size(tauri::PhysicalSize::new(w.max(1), h.max(1)))
         .map_err(|e| e.to_string())?;
     window
-        .set_position(tauri::PhysicalPosition::new(px, py))
+        .set_position(tauri::PhysicalPosition::new(x, y))
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+fn apply_bounds(window: &WebviewWindow, x: f64, y: f64, w: f64, h: f64, scale: f64) -> Result<(), String> {
+    let px = (x * scale).round() as i32;
+    let py = (y * scale).round() as i32;
+    let pw = (w * scale).round().max(1.0) as u32;
+    let ph = (h * scale).round().max(1.0) as u32;
+    apply_physical_bounds(window, px, py, pw, ph)
+}
+
+/// x/y/width/height は通常表示 (ドック解除時) の物理座標。
+/// docked のときは dock_edge / dock_y (物理座標) からエッジタブを復元する。
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct SavedWindowState {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    #[serde(default)]
+    docked: bool,
+    #[serde(default)]
+    dock_edge: Option<String>,
+    #[serde(default)]
+    dock_y: Option<i32>,
+}
+
+/// エッジタブ (流線形のふくらみ) の論理サイズ
+const DOCK_W: f64 = 46.0;
+const DOCK_H: f64 = 168.0;
+
+struct WindowPersistState {
+    latest: Mutex<Option<SavedWindowState>>,
+    save_seq: AtomicU64,
+}
+
+struct TrayState {
+    autostart_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+}
+
+fn window_state_path(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|d| d.join("window-state.json"))
+}
+
+fn load_window_state(app: &AppHandle) -> Option<SavedWindowState> {
+    let path = window_state_path(app)?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    let st: SavedWindowState = serde_json::from_str(&raw).ok()?;
+    if st.width < 200 || st.height < 200 || st.x < -30000 || st.y < -30000 {
+        return None;
+    }
+    Some(st)
+}
+
+fn write_window_state(app: &AppHandle, st: SavedWindowState) {
+    let Some(path) = window_state_path(app) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(&st) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+fn save_window_state_now(app: &AppHandle) {
+    if let Some(persist) = app.try_state::<WindowPersistState>() {
+        if let Ok(guard) = persist.latest.lock() {
+            if let Some(st) = guard.clone() {
+                write_window_state(app, st);
+            }
+        }
+    }
+}
+
+fn schedule_window_state_save(app: &AppHandle, st: SavedWindowState) {
+    let Some(persist) = app.try_state::<WindowPersistState>() else {
+        return;
+    };
+    if let Ok(mut guard) = persist.latest.lock() {
+        *guard = Some(st.clone());
+    }
+    let seq = persist.save_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        if let Some(p) = app_clone.try_state::<WindowPersistState>() {
+            if p.save_seq.load(Ordering::SeqCst) == seq {
+                write_window_state(&app_clone, st);
+            }
+        }
+    });
+}
+
+/// latest を書き換えて即座に保存する (保留中のデバウンス保存は無効化する)
+fn commit_window_state(app: &AppHandle, update: impl FnOnce(&mut SavedWindowState)) {
+    let Some(persist) = app.try_state::<WindowPersistState>() else {
+        return;
+    };
+    let snapshot = {
+        let Ok(mut guard) = persist.latest.lock() else {
+            return;
+        };
+        let mut st = guard.clone().unwrap_or_default();
+        update(&mut st);
+        *guard = Some(st.clone());
+        st
+    };
+    persist.save_seq.fetch_add(1, Ordering::SeqCst);
+    write_window_state(app, snapshot);
+}
+
+fn is_visible_on_any_monitor(window: &WebviewWindow, st: &SavedWindowState) -> bool {
+    let Ok(monitors) = window.available_monitors() else {
+        return true;
+    };
+    if monitors.is_empty() {
+        return true;
+    }
+    let wx1 = st.x;
+    let wy1 = st.y;
+    let wx2 = st.x.saturating_add(st.width as i32);
+    let wy2 = st.y.saturating_add(st.height as i32);
+
+    monitors.iter().any(|m| {
+        let mp = m.position();
+        let ms = m.size();
+        let mx1 = mp.x;
+        let my1 = mp.y;
+        let mx2 = mp.x.saturating_add(ms.width as i32);
+        let my2 = mp.y.saturating_add(ms.height as i32);
+
+        let ix = wx2.min(mx2) - wx1.max(mx1);
+        let iy = wy2.min(my2) - wy1.max(my1);
+        ix >= 60 && iy >= 60
+    })
+}
+
+fn capture_and_schedule_window_state(window: &tauri::Window) {
+    if window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let dock_state = window.state::<DockState>();
+    if let Ok(d) = dock_state.is_docked.lock() {
+        if *d {
+            return;
+        }
+    }
+    if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
+        if size.width >= 200 && size.height >= 200 && pos.x > -30000 && pos.y > -30000 {
+            schedule_window_state_save(
+                window.app_handle(),
+                SavedWindowState {
+                    x: pos.x,
+                    y: pos.y,
+                    width: size.width,
+                    height: size.height,
+                    ..Default::default()
+                },
+            );
+        }
+    }
+}
+
+fn platform_get_autostart() -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        return win_native::get_autostart_enabled();
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(false)
+    }
+}
+
+fn platform_set_autostart(enabled: bool) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        return win_native::set_autostart_enabled(enabled);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Err("この OS ではスタートアップ登録に対応していません".to_string())
+    }
 }
 
 struct WatcherState {
@@ -339,7 +822,138 @@ fn toggle_diff_window(app: AppHandle, side: Option<String>) -> Result<bool, Stri
     }
 }
 
-/// 画面端 (右端または左端) にエッジタブ (幅 44px) として吸着収納 / 復帰する
+/// ドック中は枠線・影・角丸を消して、透過したふくらみだけを見せる
+fn apply_dock_chrome(window: &WebviewWindow, docked: bool) {
+    let _ = window.set_shadow(!docked);
+    #[cfg(windows)]
+    {
+        if let Ok(hwnd) = window.hwnd() {
+            win_native::set_dock_chrome(hwnd.0, docked);
+        }
+    }
+}
+
+/// エッジタブとして吸着する。y_override (物理座標) があればその高さに置く
+fn dock_window_internal(
+    window: &WebviewWindow,
+    state: &DockState,
+    y_override: Option<i32>,
+) -> Result<String, String> {
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let size = window.outer_size().map_err(|e| e.to_string())?;
+    let pos = window.outer_position().map_err(|e| e.to_string())?;
+
+    let cur_w = size.width as f64 / scale;
+    let cur_h = size.height as f64 / scale;
+    let cur_x = pos.x as f64 / scale;
+    let cur_y = pos.y as f64 / scale;
+
+    let mut guard = state.saved_bounds.lock().map_err(|e| e.to_string())?;
+    let mut edge_guard = state.dock_edge.lock().map_err(|e| e.to_string())?;
+    if let Ok(mut d) = state.is_docked.lock() {
+        *d = true;
+    }
+
+    *guard = Some((cur_x, cur_y, cur_w.max(368.0), cur_h));
+    let mut target_x = cur_x + cur_w - DOCK_W;
+    let mut target_y = match y_override {
+        Some(py) => py as f64 / scale,
+        None => cur_y + (cur_h - DOCK_H) / 2.0,
+    };
+
+    if let Ok(Some(monitor)) = window.current_monitor() {
+        let m_pos = monitor.position();
+        let m_size = monitor.size();
+        let mon_x = m_pos.x as f64 / scale;
+        let mon_y = m_pos.y as f64 / scale;
+        let mon_w = m_size.width as f64 / scale;
+        let mon_h = m_size.height as f64 / scale;
+        let center_x = cur_x + cur_w / 2.0;
+
+        if center_x < mon_x + mon_w / 2.0 {
+            *edge_guard = "left".to_string();
+            target_x = mon_x;
+        } else {
+            *edge_guard = "right".to_string();
+            target_x = mon_x + mon_w - DOCK_W;
+        }
+        target_y = target_y.clamp(mon_y + 8.0, (mon_y + mon_h - DOCK_H - 48.0).max(mon_y));
+    }
+
+    apply_dock_chrome(window, true);
+    apply_bounds(window, target_x, target_y, DOCK_W, DOCK_H, scale)?;
+
+    let edge = edge_guard.clone();
+    let normal = (pos.x, pos.y, size.width, size.height);
+    let dock_y = (target_y * scale).round() as i32;
+    let edge_for_save = edge.clone();
+    commit_window_state(window.app_handle(), move |st| {
+        if normal.2 >= 200 && normal.3 >= 200 {
+            st.x = normal.0;
+            st.y = normal.1;
+            st.width = normal.2;
+            st.height = normal.3;
+        }
+        st.docked = true;
+        st.dock_edge = Some(edge_for_save);
+        st.dock_y = Some(dock_y);
+    });
+    Ok(edge)
+}
+
+fn undock_window_internal(window: &WebviewWindow, state: &DockState) -> Result<String, String> {
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let size = window.outer_size().map_err(|e| e.to_string())?;
+    let pos = window.outer_position().map_err(|e| e.to_string())?;
+    let cur_x = pos.x as f64 / scale;
+    let cur_y = pos.y as f64 / scale;
+    let _ = size;
+
+    let mut guard = state.saved_bounds.lock().map_err(|e| e.to_string())?;
+    let edge_guard = state.dock_edge.lock().map_err(|e| e.to_string())?;
+    if let Ok(mut d) = state.is_docked.lock() {
+        *d = false;
+    }
+
+    let (rx, ry, rw, rh) = guard.take().unwrap_or((cur_x - 350.0, cur_y, 368.0, 760.0));
+    let mut target_x = rx;
+    let mut target_y = ry;
+    if let Ok(Some(monitor)) = window.current_monitor() {
+        let m_pos = monitor.position();
+        let m_size = monitor.size();
+        let mon_x = m_pos.x as f64 / scale;
+        let mon_y = m_pos.y as f64 / scale;
+        let mon_w = m_size.width as f64 / scale;
+        let mon_h = m_size.height as f64 / scale;
+        if *edge_guard == "right" {
+            target_x = mon_x + mon_w - rw;
+        } else if *edge_guard == "left" {
+            target_x = mon_x;
+        } else {
+            target_x = target_x.clamp(mon_x, (mon_x + mon_w - rw).max(mon_x));
+        }
+        target_y = target_y.clamp(mon_y, (mon_y + mon_h - rh).max(mon_y));
+    }
+    apply_bounds(window, target_x, target_y, rw, rh, scale)?;
+    apply_dock_chrome(window, false);
+
+    let normal = (
+        (target_x * scale).round() as i32,
+        (target_y * scale).round() as i32,
+        (rw * scale).round() as u32,
+        (rh * scale).round() as u32,
+    );
+    commit_window_state(window.app_handle(), move |st| {
+        st.x = normal.0;
+        st.y = normal.1;
+        st.width = normal.2;
+        st.height = normal.3;
+        st.docked = false;
+    });
+    Ok(edge_guard.clone())
+}
+
+/// 画面端 (右端または左端) にエッジタブとして吸着収納 / 復帰する
 #[tauri::command]
 fn set_window_docked(
     app: AppHandle,
@@ -355,72 +969,37 @@ fn set_window_docked(
     if let Ok(mut sup) = state.suppress_snap_until.lock() {
         *sup = Instant::now() + Duration::from_millis(450);
     }
-
-    let scale = window.scale_factor().unwrap_or(1.0);
-    let size = window.outer_size().map_err(|e| e.to_string())?;
-    let pos = window.outer_position().map_err(|e| e.to_string())?;
-
-    let cur_w = size.width as f64 / scale;
-    let cur_h = size.height as f64 / scale;
-    let cur_x = pos.x as f64 / scale;
-    let cur_y = pos.y as f64 / scale;
-
-    let mut guard = state.saved_bounds.lock().map_err(|e| e.to_string())?;
-    let mut edge_guard = state.dock_edge.lock().map_err(|e| e.to_string())?;
-    if let Ok(mut d) = state.is_docked.lock() {
-        *d = docked;
-    }
-
     if docked {
-        *guard = Some((cur_x, cur_y, cur_w.max(368.0), cur_h));
-        let dock_w = 54.0;
-        let dock_h = 104.0;
-        let mut target_x = cur_x + cur_w - dock_w;
-        let mut target_y = cur_y + (cur_h - dock_h) / 2.0;
-
-        if let Ok(Some(monitor)) = window.current_monitor() {
-            let m_pos = monitor.position();
-            let m_size = monitor.size();
-            let mon_x = m_pos.x as f64 / scale;
-            let mon_y = m_pos.y as f64 / scale;
-            let mon_w = m_size.width as f64 / scale;
-            let mon_h = m_size.height as f64 / scale;
-            let center_x = cur_x + cur_w / 2.0;
-
-            if center_x < mon_x + mon_w / 2.0 {
-                *edge_guard = "left".to_string();
-                target_x = mon_x;
-            } else {
-                *edge_guard = "right".to_string();
-                target_x = mon_x + mon_w - dock_w;
-            }
-            target_y = target_y.clamp(mon_y + 24.0, (mon_y + mon_h - dock_h - 48.0).max(mon_y));
-        }
-
-        apply_bounds(&window, target_x, target_y, dock_w, dock_h, scale)?;
-        Ok(edge_guard.clone())
+        dock_window_internal(&window, &state, None)
     } else {
-        let (rx, ry, rw, rh) = guard.take().unwrap_or((cur_x - 350.0, cur_y, 368.0, 760.0));
-        let mut target_x = rx;
-        let mut target_y = ry;
-        if let Ok(Some(monitor)) = window.current_monitor() {
-            let m_pos = monitor.position();
-            let m_size = monitor.size();
-            let mon_x = m_pos.x as f64 / scale;
-            let mon_y = m_pos.y as f64 / scale;
-            let mon_w = m_size.width as f64 / scale;
-            let mon_h = m_size.height as f64 / scale;
-            if *edge_guard == "right" {
-                target_x = mon_x + mon_w - rw;
-            } else if *edge_guard == "left" {
-                target_x = mon_x;
-            } else {
-                target_x = target_x.clamp(mon_x, (mon_x + mon_w - rw).max(mon_x));
-            }
-            target_y = target_y.clamp(mon_y, (mon_y + mon_h - rh).max(mon_y));
-        }
-        apply_bounds(&window, target_x, target_y, rw, rh, scale)?;
-        Ok(edge_guard.clone())
+        undock_window_internal(&window, &state)
+    }
+}
+
+#[derive(serde::Serialize)]
+struct DockInfo {
+    docked: bool,
+    edge: String,
+}
+
+/// 起動時に UI がドック状態を同期するための取得用コマンド
+#[tauri::command]
+fn get_dock_state(state: State<'_, DockState>) -> DockInfo {
+    DockInfo {
+        docked: state.is_docked.lock().map(|d| *d).unwrap_or(false),
+        edge: state
+            .dock_edge
+            .lock()
+            .map(|e| e.clone())
+            .unwrap_or_else(|_| "right".to_string()),
+    }
+}
+
+/// UI の準備ができたらウィンドウを表示する (ドック状態での起動時のちらつき防止)
+#[tauri::command]
+fn ui_ready(window: WebviewWindow) {
+    if !window.is_visible().unwrap_or(true) {
+        let _ = window.show();
     }
 }
 
@@ -463,7 +1042,29 @@ fn hide_window(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 fn close_window(app: AppHandle) {
+    save_window_state_now(&app);
     app.exit(0);
+}
+
+#[tauri::command]
+fn get_autostart() -> Result<bool, String> {
+    platform_get_autostart()
+}
+
+#[tauri::command]
+fn set_autostart(
+    app: AppHandle,
+    tray_state: State<'_, TrayState>,
+    enabled: bool,
+) -> Result<bool, String> {
+    let actual = platform_set_autostart(enabled)?;
+    if let Ok(guard) = tray_state.autostart_item.lock() {
+        if let Some(item) = guard.as_ref() {
+            let _ = item.set_checked(actual);
+        }
+    }
+    let _ = app.emit_to("main", "autostart-changed", actual);
+    Ok(actual)
 }
 
 #[tauri::command]
@@ -519,6 +1120,14 @@ fn watch_repo(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    let single_instance_guard = match win_native::acquire_single_instance() {
+        Some(guard) => guard,
+        None => return,
+    };
+    #[cfg(windows)]
+    let show_event_raw = single_instance_guard.event_raw();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(WatcherState {
@@ -530,18 +1139,94 @@ pub fn run() {
             is_docked: Mutex::new(false),
             suppress_snap_until: Mutex::new(Instant::now()),
         })
-        .setup(|app| {
+        .manage(WindowPersistState {
+            latest: Mutex::new(None),
+            save_seq: AtomicU64::new(0),
+        })
+        .manage(TrayState {
+            autostart_item: Mutex::new(None),
+        })
+        .setup(move |app| {
             #[cfg(windows)]
-            for label in ["main", "diff"] {
-                if let Some(win) = app.get_webview_window(label) {
-                    if let Ok(hwnd) = win.hwnd() {
-                        win_native::disable_accent_border(hwnd.0);
+            {
+                let app_handle = app.handle().clone();
+                win_native::spawn_show_listener(show_event_raw, move || {
+                    if let Some(win) = app_handle.get_webview_window("main") {
+                        let _ = win.unminimize();
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                    }
+                });
+
+                for label in ["main", "diff"] {
+                    if let Some(win) = app.get_webview_window(label) {
+                        if let Ok(hwnd) = win.hwnd() {
+                            win_native::disable_accent_border(hwnd.0);
+                        }
                     }
                 }
             }
+
+            if let Some(main_win) = app.get_webview_window("main") {
+                if let Ok(mut sup) = app.state::<DockState>().suppress_snap_until.lock() {
+                    *sup = Instant::now() + Duration::from_millis(500);
+                }
+                let mut restore_docked: Option<i32> = None;
+                let restored = if let Some(saved) = load_window_state(app.handle()) {
+                    if is_visible_on_any_monitor(&main_win, &saved) {
+                        let _ = apply_physical_bounds(&main_win, saved.x, saved.y, saved.width, saved.height);
+                        if saved.docked {
+                            restore_docked = Some(saved.dock_y.unwrap_or(saved.y));
+                        }
+                        if let Ok(mut latest) = app.state::<WindowPersistState>().latest.lock() {
+                            *latest = Some(saved);
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if !restored {
+                    let _ = main_win.center();
+                }
+                let docked_ok = match restore_docked {
+                    Some(dock_y) => {
+                        dock_window_internal(&main_win, &app.state::<DockState>(), Some(dock_y)).is_ok()
+                    }
+                    None => false,
+                };
+                if docked_ok {
+                    // UI がドック表示に切り替わってから ui_ready で表示する。万一 JS が失敗しても出す
+                    let fallback = main_win.clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(1500)).await;
+                        if !fallback.is_visible().unwrap_or(true) {
+                            let _ = fallback.show();
+                        }
+                    });
+                } else {
+                    let _ = main_win.show();
+                }
+            }
+
             let show_item = MenuItem::with_id(app, "toggle", "表示 / 非表示", true, None::<&str>)?;
+            let autostart_checked = platform_get_autostart().unwrap_or(false);
+            let autostart_item = CheckMenuItem::with_id(
+                app,
+                "autostart",
+                "Windows 起動時に自動起動",
+                true,
+                autostart_checked,
+                None::<&str>,
+            )?;
+            if let Ok(mut guard) = app.state::<TrayState>().autostart_item.lock() {
+                *guard = Some(autostart_item.clone());
+            }
+            let sep_item = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "終了", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&show_item, &autostart_item, &sep_item, &quit_item])?;
 
             if let Some(icon) = app.default_window_icon().cloned() {
                 let _tray = TrayIconBuilder::new()
@@ -554,12 +1239,29 @@ pub fn run() {
                                 if win.is_visible().unwrap_or(true) {
                                     let _ = win.hide();
                                 } else {
+                                    let _ = win.unminimize();
                                     let _ = win.show();
                                     let _ = win.set_focus();
                                 }
                             }
                         }
-                        "quit" => app.exit(0),
+                        "autostart" => {
+                            let next = !platform_get_autostart().unwrap_or(false);
+                            let actual = match platform_set_autostart(next) {
+                                Ok(v) => v,
+                                Err(_) => platform_get_autostart().unwrap_or(false),
+                            };
+                            if let Ok(guard) = app.state::<TrayState>().autostart_item.lock() {
+                                if let Some(item) = guard.as_ref() {
+                                    let _ = item.set_checked(actual);
+                                }
+                            }
+                            let _ = app.emit_to("main", "autostart-changed", actual);
+                        }
+                        "quit" => {
+                            save_window_state_now(app);
+                            app.exit(0);
+                        }
                         _ => {}
                     })
                     .on_tray_icon_event(|tray, event| {
@@ -574,6 +1276,7 @@ pub fn run() {
                                 if win.is_visible().unwrap_or(true) {
                                     let _ = win.hide();
                                 } else {
+                                    let _ = win.unminimize();
                                     let _ = win.show();
                                     let _ = win.set_focus();
                                 }
@@ -588,50 +1291,89 @@ pub fn run() {
             if window.label() != "main" {
                 return;
             }
-            if let WindowEvent::Moved(_) = event {
-                let state = window.state::<DockState>();
-                if let Ok(d) = state.is_docked.lock() {
-                    if *d {
-                        return;
+            match event {
+                WindowEvent::Moved(_) => {
+                    let state = window.state::<DockState>();
+                    if let Ok(d) = state.is_docked.lock() {
+                        if *d {
+                            return;
+                        }
                     }
-                }
-                if let Ok(sup) = state.suppress_snap_until.lock() {
-                    if Instant::now() < *sup {
-                        return;
-                    }
-                }
-                if let (Ok(pos), Ok(size), Ok(Some(monitor))) = (
-                    window.outer_position(),
-                    window.outer_size(),
-                    window.current_monitor(),
-                ) {
-                    let scale = window.scale_factor().unwrap_or(1.0);
-                    let mon_x = monitor.position().x as f64 / scale;
-                    let mon_w = monitor.size().width as f64 / scale;
-                    let cur_x = pos.x as f64 / scale;
-                    let cur_y = pos.y as f64 / scale;
-                    let cur_w = size.width as f64 / scale;
-                    let cur_h = size.height as f64 / scale;
-                    let snap_threshold = 22.0;
+                    let mut snapped = false;
+                    let allow_snap = state
+                        .suppress_snap_until
+                        .lock()
+                        .map(|sup| Instant::now() >= *sup)
+                        .unwrap_or(true);
+                    if allow_snap {
+                        if let (Ok(pos), Ok(size), Ok(Some(monitor))) = (
+                            window.outer_position(),
+                            window.outer_size(),
+                            window.current_monitor(),
+                        ) {
+                            let scale = window.scale_factor().unwrap_or(1.0);
+                            let mon_x = monitor.position().x as f64 / scale;
+                            let mon_w = monitor.size().width as f64 / scale;
+                            let cur_x = pos.x as f64 / scale;
+                            let cur_y = pos.y as f64 / scale;
+                            let cur_w = size.width as f64 / scale;
+                            let cur_h = size.height as f64 / scale;
+                            let snap_threshold = 22.0;
 
-                    if (cur_x - mon_x).abs() <= snap_threshold && (cur_x - mon_x).abs() > 0.5 {
-                        if let Ok(mut sup) = state.suppress_snap_until.lock() {
-                            *sup = Instant::now() + Duration::from_millis(220);
-                        }
-                        if let Some(w) = window.app_handle().get_webview_window(window.label()) {
-                            let _ = apply_bounds(&w, mon_x, cur_y, cur_w, cur_h, scale);
-                        }
-                    } else if ((cur_x + cur_w) - (mon_x + mon_w)).abs() <= snap_threshold
-                        && ((cur_x + cur_w) - (mon_x + mon_w)).abs() > 0.5
-                    {
-                        if let Ok(mut sup) = state.suppress_snap_until.lock() {
-                            *sup = Instant::now() + Duration::from_millis(220);
-                        }
-                        if let Some(w) = window.app_handle().get_webview_window(window.label()) {
-                            let _ = apply_bounds(&w, mon_x + mon_w - cur_w, cur_y, cur_w, cur_h, scale);
+                            if (cur_x - mon_x).abs() <= snap_threshold && (cur_x - mon_x).abs() > 0.5 {
+                                if let Ok(mut sup) = state.suppress_snap_until.lock() {
+                                    *sup = Instant::now() + Duration::from_millis(220);
+                                }
+                                if let Some(w) = window.app_handle().get_webview_window(window.label()) {
+                                    let _ = apply_bounds(&w, mon_x, cur_y, cur_w, cur_h, scale);
+                                }
+                                let px = (mon_x * scale).round() as i32;
+                                schedule_window_state_save(
+                                    window.app_handle(),
+                                    SavedWindowState {
+                                        x: px,
+                                        y: pos.y,
+                                        width: size.width,
+                                        height: size.height,
+                                        ..Default::default()
+                                    },
+                                );
+                                snapped = true;
+                            } else if ((cur_x + cur_w) - (mon_x + mon_w)).abs() <= snap_threshold
+                                && ((cur_x + cur_w) - (mon_x + mon_w)).abs() > 0.5
+                            {
+                                if let Ok(mut sup) = state.suppress_snap_until.lock() {
+                                    *sup = Instant::now() + Duration::from_millis(220);
+                                }
+                                if let Some(w) = window.app_handle().get_webview_window(window.label()) {
+                                    let _ = apply_bounds(&w, mon_x + mon_w - cur_w, cur_y, cur_w, cur_h, scale);
+                                }
+                                let px = ((mon_x + mon_w - cur_w) * scale).round() as i32;
+                                schedule_window_state_save(
+                                    window.app_handle(),
+                                    SavedWindowState {
+                                        x: px,
+                                        y: pos.y,
+                                        width: size.width,
+                                        height: size.height,
+                                        ..Default::default()
+                                    },
+                                );
+                                snapped = true;
+                            }
                         }
                     }
+                    if !snapped {
+                        capture_and_schedule_window_state(window);
+                    }
                 }
+                WindowEvent::Resized(_) => {
+                    capture_and_schedule_window_state(window);
+                }
+                WindowEvent::CloseRequested { .. } => {
+                    save_window_state_now(window.app_handle());
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -659,13 +1401,20 @@ pub fn run() {
             hide_diff_window,
             toggle_diff_window,
             set_window_docked,
+            get_dock_state,
+            ui_ready,
             set_always_on_top,
             pick_repo_folder,
             open_in_explorer,
             hide_window,
             close_window,
+            get_autostart,
+            set_autostart,
             watch_repo,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SideGit");
+
+    #[cfg(windows)]
+    drop(single_instance_guard);
 }

@@ -9,22 +9,40 @@
 <body class="is-mini">
   <!-- Edge-Docked Handle -->
   <button id="dockHandle" class="dock-handle" type="button" title="クリックで SideGit を開く">
-    <span class="dock-icon-wrap">
-      <svg class="dock-git-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <circle cx="7" cy="6" r="2.2"/>
-        <circle cx="7" cy="18" r="2.2"/>
-        <circle cx="17" cy="8" r="2.2"/>
-        <path d="M7 8.2v7.6M17 10.2c0 3.6-10 2.4-10 5.6"/>
-      </svg>
-      <span id="dockBadge" class="dock-count" title="未コミットの変更"></span>
-    </span>
-    <span class="dock-sync">
-      <span id="dockAhead" class="dock-pill ahead" title="Push 待ちのコミット"></span>
-      <span id="dockBehind" class="dock-pill behind" title="Pull できるコミット"></span>
-    </span>
-    <svg class="dock-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M9.8 4L5.8 8l4 4"/>
+    <svg class="dock-shape" viewBox="0 0 46 168" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="dockFill" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#1d2530"/>
+          <stop offset="1" stop-color="#12171e"/>
+        </linearGradient>
+        <linearGradient id="dockRim" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#58a6ff" stop-opacity="0"/>
+          <stop offset="0.5" stop-color="#58a6ff" stop-opacity="1"/>
+          <stop offset="1" stop-color="#58a6ff" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <path class="dock-body" d="M46,0 C46,24 10,22 10,50 L10,118 C10,146 46,144 46,168 Z"/>
+      <path class="dock-rim" d="M46,0 C46,24 10,22 10,50 L10,118 C10,146 46,144 46,168"/>
+      <path class="dock-glow" d="M46,0 C46,24 10,22 10,50 L10,118 C10,146 46,144 46,168"/>
     </svg>
+    <span class="dock-content">
+      <span class="dock-icon-wrap">
+        <svg class="dock-git-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="7" cy="6" r="2.2"/>
+          <circle cx="7" cy="18" r="2.2"/>
+          <circle cx="17" cy="8" r="2.2"/>
+          <path d="M7 8.2v7.6M17 10.2c0 3.6-10 2.4-10 5.6"/>
+        </svg>
+        <span id="dockBadge" class="dock-count" title="未コミットの変更"></span>
+      </span>
+      <span class="dock-sync">
+        <span id="dockAhead" class="dock-pill ahead" title="Push 待ちのコミット"></span>
+        <span id="dockBehind" class="dock-pill behind" title="Pull できるコミット"></span>
+      </span>
+      <svg class="dock-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M9.8 4L5.8 8l4 4"/>
+      </svg>
+    </span>
   </button>
 
   <div class="app">
@@ -86,6 +104,9 @@
           <div id="appMenu" class="popover app-menu" role="menu">
             <button class="menu-item" type="button" role="menuitemcheckbox" id="menuAutoFetch">
               <span class="menu-check"></span><span>自動 fetch (5分ごと)</span>
+            </button>
+            <button class="menu-item" type="button" role="menuitemcheckbox" id="menuAutoStart">
+              <span class="menu-check"></span><span>Windows 起動時に自動起動</span>
             </button>
             <div class="menu-sep"></div>
             <button class="menu-item" type="button" role="menuitem" id="menuPalette">
@@ -305,6 +326,7 @@ const state = {
   isExpanded: false,
   isDocked: false,
   isPinned: true,
+  autoStart: false,
   repoMenuOpen: false,
   branchMenuOpen: false,
   branches: [],
@@ -871,6 +893,7 @@ function updateDockBadges() {
   set('dockBadge', changes, '');
   set('dockAhead', s ? s.ahead : 0, '↑');
   set('dockBehind', s ? s.behind : 0, '↓');
+  $('dockHandle').classList.toggle('has-changes', changes > 0 || Boolean(s && (s.ahead || s.behind)));
   const parts = [];
   if (changes) parts.push(`未コミット ${changes} 件`);
   if (s && s.ahead) parts.push(`Push 待ち ${s.ahead} 件`);
@@ -1574,6 +1597,7 @@ async function setDocked(docked) {
   closeAllPopovers();
   state.isDocked = docked;
   document.body.classList.toggle('is-docked', docked);
+  if (docked) playDockIntro();
   if (isTauri) {
     try {
       const edge = await invoke('set_window_docked', { docked });
@@ -1582,6 +1606,31 @@ async function setDocked(docked) {
       showError(e);
     }
   }
+}
+
+// タブが画面端から「にゅっ」と湧き出るアニメーションを再生する
+function playDockIntro() {
+  const handle = $('dockHandle');
+  handle.classList.remove('intro');
+  void handle.offsetWidth;
+  handle.classList.add('intro');
+}
+
+// 起動時: 前回ドックしたまま終了していればタブ表示で復元する
+async function restoreDockState() {
+  if (!isTauri) return;
+  try {
+    const info = await invoke('get_dock_state');
+    if (info && info.docked) {
+      state.isDocked = true;
+      document.body.classList.add('is-docked');
+      document.body.classList.toggle('dock-left', info.edge === 'left');
+      playDockIntro();
+    }
+  } catch {
+    /* ignore */
+  }
+  invoke('ui_ready').catch(() => {});
 }
 
 // ---------------------------------------------------------------------------
@@ -1824,6 +1873,37 @@ function renderMenu() {
   const item = $('menuAutoFetch');
   item.setAttribute('aria-checked', String(Boolean(s.autoFetch)));
   item.querySelector('.menu-check').textContent = s.autoFetch ? '✓' : '';
+
+  const autoStartItem = $('menuAutoStart');
+  autoStartItem.setAttribute('aria-checked', String(Boolean(state.autoStart)));
+  autoStartItem.querySelector('.menu-check').textContent = state.autoStart ? '✓' : '';
+}
+
+async function syncAutoStart() {
+  if (!isTauri) return;
+  try {
+    state.autoStart = Boolean(await invoke('get_autostart'));
+    renderMenu();
+  } catch {
+    /* ignore */
+  }
+}
+
+async function toggleAutoStart() {
+  if (!isTauri) {
+    state.autoStart = !state.autoStart;
+    renderMenu();
+    showToast(state.autoStart ? 'スタートアップに登録しました (プレビュー)' : 'スタートアップ登録を解除しました (プレビュー)');
+    return;
+  }
+  try {
+    const actual = Boolean(await invoke('set_autostart', { enabled: !state.autoStart }));
+    state.autoStart = actual;
+    renderMenu();
+    showToast(actual ? 'スタートアップに登録しました' : 'スタートアップ登録を解除しました', 'success');
+  } catch (err) {
+    showError(err, 'スタートアップ設定を変更できませんでした');
+  }
 }
 
 function toggleMenu() {
@@ -1831,6 +1911,7 @@ function toggleMenu() {
   closeAllPopovers();
   if (open) {
     renderMenu();
+    syncAutoStart();
     $('appMenu').classList.add('open');
     $('btnMenu').classList.add('active');
     $('appMenu').querySelector('.menu-item').focus();
@@ -1932,6 +2013,7 @@ function paletteCommands() {
     { label: 'Diff パネルを開閉', hint: 'コマンド', run: () => $('btnToggleDiff').click() },
     { label: '画面端に隠す', hint: 'コマンド', run: () => setDocked(true) },
     { label: 'リポジトリを追加', hint: 'コマンド', run: handleOpenRepo },
+    { label: 'Windows 起動時に自動起動を切り替え', hint: state.autoStart ? '現在: ON' : '現在: OFF', run: toggleAutoStart },
     { label: '再読み込み', hint: 'コマンド', run: () => refreshAll() },
   ];
   const repos = state.repos.map((p) => ({ label: basename(p), hint: p === state.currentRepo ? 'リポジトリ (現在)' : 'リポジトリ', detail: p, run: () => selectRepo(p) }));
@@ -2157,6 +2239,9 @@ function bindEvents() {
     showToast(next ? '自動 fetch: ON (5分ごと)' : '自動 fetch: OFF');
     if (next) doFetch(true);
   });
+  $('menuAutoStart').addEventListener('click', () => {
+    toggleAutoStart();
+  });
   $('menuPalette').addEventListener('click', () => { closeMenu(); openPalette(); });
   $('menuShortcuts').addEventListener('click', () => { closeMenu(); showShortcuts(); });
   $('menuQuit').addEventListener('click', () => {
@@ -2338,6 +2423,10 @@ function bindEvents() {
       $('btnToggleDiff').classList.remove('active');
     });
     listen('diff-request', (event) => handleDiffRequest(event.payload));
+    listen('autostart-changed', (event) => {
+      state.autoStart = Boolean(event.payload);
+      renderMenu();
+    });
 
     // Drag & drop folders to add repositories
     listen('tauri://drag-enter', () => $('dropOverlay').classList.add('show'));
@@ -2361,6 +2450,7 @@ window.addEventListener('unhandledrejection', (e) => {
 });
 
 async function init() {
+  await restoreDockState();
   try {
     bindEvents();
     loadSavedRepos();
@@ -2369,6 +2459,7 @@ async function init() {
     state.isPinned = settings.pinned !== false;
     $('btnPin').classList.toggle('active', state.isPinned);
     if (isTauri && !state.isPinned) invoke('set_always_on_top', { pinned: false }).catch(() => {});
+    syncAutoStart();
     applyChangesHeight(settings.changesHeight);
 
     if (!isTauri) $('diffFrame').src = 'diff.html';
