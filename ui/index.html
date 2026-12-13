@@ -477,9 +477,11 @@ async function demoInvoke(cmd, args = {}) {
       if (!args.amend) s.ahead += 1;
       return '';
     }
+    case 'ext_push_branch':
     case 'push_repo': await wait(900); s.ahead = 0; return '';
     case 'pull_repo': await wait(900); s.behind = 0; return '';
     case 'fetch_repo': await wait(700); return '';
+    case 'ext_list_branches': return DEMO.branches.map((b, i) => ({ ...b, isCurrent: b.name === s.branch, upstream: b.isRemote ? null : 'origin/' + b.name, ahead: i % 3, behind: i % 2, gone: false, commitTs: Math.floor(Date.now() / 1000) - i * 7200 }));
     case 'list_branches': return DEMO.branches.map((b) => ({ ...b, isCurrent: b.name === s.branch }));
     case 'checkout_branch': s.branch = args.branchName.replace(/^origin\//, ''); if (!DEMO.branches.some((b) => b.name === s.branch)) DEMO.branches.push({ name: s.branch, isCurrent: false, isRemote: false }); return '';
     case 'create_branch': s.branch = args.newBranchName; DEMO.branches.push({ name: s.branch, isCurrent: false, isRemote: false }); return '';
@@ -1673,7 +1675,7 @@ async function handlePush() {
   if (!hasRepo()) return;
   await runBusy('push', $('btnPush'), async () => {
     try {
-      await invoke('push_repo', { repoPath: state.currentRepo });
+      await invoke('ext_push_branch', { repoPath: state.currentRepo });
       await refreshAll(true);
       showToast('Push が完了しました', 'success');
     } catch (err) {
@@ -1751,7 +1753,7 @@ function closeBranchPopover() {
 async function loadBranches() {
   if (!hasRepo()) return [];
   try {
-    state.branches = await invoke('list_branches', { repoPath: state.currentRepo });
+    state.branches = await invoke('ext_list_branches', { repoPath: state.currentRepo });
   } catch (err) {
     state.branches = [];
     throw err;
@@ -1822,10 +1824,14 @@ function renderBranchList() {
     items.forEach((b) => {
       addRow(
         b.isCurrent ? 'current' : '',
-        `<span class="check">${b.isCurrent ? '✓' : ''}</span><span class="branch-label">${escapeHtml(b.name)}</span>`,
+        `<span class="check">${b.isCurrent ? '✓' : ''}</span><span class="branch-label">${escapeHtml(b.name)}</span>${window.SideGitBranches ? window.SideGitBranches.meta(b) : ''}`,
         () => handleCheckoutBranch(b),
         b.name
       );
+      const row = listEl.lastElementChild;
+      row.addEventListener('contextmenu', (e) => {
+        if (window.SideGitBranches) window.SideGitBranches.menu(e, b);
+      });
     });
   };
   group('ローカル', matches.filter((b) => !b.isRemote));
@@ -2527,7 +2533,7 @@ async function init() {
 window.SideGit = Object.assign(window.SideGit || {}, {
   invoke, isTauri, listen, state, $, escapeHtml, loadSettings, saveSettings,
   showToast, showError, askChoice, copyText, runBusy, setBusy, basename, relTime,
-  refreshAll, renderAll, selectRepo,
+  refreshAll, renderAll, selectRepo, handleCheckoutBranch, handleCreateBranch, closeBranchPopover,
 });
 
 init();
