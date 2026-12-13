@@ -19,6 +19,7 @@
         "minHeight": 80,
         "center": true,
         "visible": false,
+        "skipTaskbar": true,
         "resizable": true,
         "decorations": false,
         "alwaysOnTop": true,
