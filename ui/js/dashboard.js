@@ -118,13 +118,24 @@
     if (force) showToast(`${done} 件のリポジトリを fetch しました`, 'success');
   }
 
+  // 自動 fetch は開いているリポジトリだけを対象にする (全リポジトリはダッシュボードの「すべて Fetch」で手動)
+  async function fetchCurrent() {
+    const p = state.currentRepo;
+    if (!p || dash.fetching) return;
+    if (Date.now() - (state.lastFetch.get(p) || 0) < bgMinutes() * 60 * 1000 - 5000) return;
+    const sm = dash.summaries.get(p);
+    if (sm && sm.error) return;
+    await fetchOne(p, { notify: true });
+    if (dash.open) renderDashboard();
+  }
+
   let bgTimer = null;
   function startBgFetch() {
     clearInterval(bgTimer);
     // The first check happens one minute in; each check only fetches repos whose last fetch is older than the interval.
     bgTimer = setInterval(() => {
       const m = bgMinutes();
-      if (m > 0 && state.repos.length) fetchAll({ force: false });
+      if (m > 0) fetchCurrent();
     }, 60 * 1000);
   }
 
@@ -243,7 +254,7 @@
     const label = document.createElement('div');
     label.id = 'menuBgLabel';
     label.className = 'menu-label';
-    label.textContent = '全リポジトリの自動 fetch';
+    label.textContent = '自動 fetch (開いているリポジトリ)';
     frag.appendChild(label);
     INTERVALS.forEach((m) => {
       const btn = document.createElement('button');
@@ -255,8 +266,8 @@
       btn.addEventListener('click', () => {
         saveSettings({ bgFetchMin: m, autoFetch: m > 0 });
         renderMenuExtra();
-        showToast(m > 0 ? `自動 fetch: ${m}分ごと (全リポジトリ)` : '自動 fetch: オフ');
-        if (m > 0) fetchAll({ force: false });
+        showToast(m > 0 ? `自動 fetch: ${m}分ごと` : '自動 fetch: オフ');
+        if (m > 0) fetchCurrent();
       });
       frag.appendChild(btn);
     });
