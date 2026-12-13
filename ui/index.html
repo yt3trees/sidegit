@@ -86,7 +86,7 @@
       <div class="titlebar-spacer" data-tauri-drag-region></div>
 
       <div class="titlebar-right">
-        <button id="btnPin" class="icon-btn active" type="button" title="常に最前面に表示 (Always on Top)">
+        <button id="btnPin" class="icon-btn pin-btn pinned" type="button" aria-pressed="true" title="最前面に固定中 (クリックで解除)">
           <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
             <path d="M9.8 2.4l3.8 3.8-1.1 1.1-.8-.2-2.2 2.2.3 1.9-1 1-2.5-2.5-3.4 3.4-.5-.5 3.4-3.4-2.5-2.5 1-1 1.9.3 2.2-2.2-.2-.8 1.6-1.6z"/>
           </svg>
@@ -2339,6 +2339,14 @@ function handleListKeydown(e) {
 // ---------------------------------------------------------------------------
 // Events
 // ---------------------------------------------------------------------------
+// 最前面固定の状態は色ではなくアイコンの形 (塗り / 線だけで薄い) で見せる
+function renderPinButton() {
+  const btn = $('btnPin');
+  btn.classList.toggle('pinned', state.isPinned);
+  btn.setAttribute('aria-pressed', String(state.isPinned));
+  btn.title = state.isPinned ? '最前面に固定中 (クリックで解除)' : '最前面に固定する';
+}
+
 function bindEvents() {
   // Accessible names for icon buttons
   document.querySelectorAll('button[title]:not([aria-label])').forEach((b) => b.setAttribute('aria-label', b.title.split('\n')[0]));
@@ -2456,7 +2464,7 @@ function bindEvents() {
 
   $('btnPin').addEventListener('click', async () => {
     state.isPinned = !state.isPinned;
-    $('btnPin').classList.toggle('active', state.isPinned);
+    renderPinButton();
     saveSettings({ pinned: state.isPinned });
     if (isTauri) {
       try {
@@ -2636,7 +2644,7 @@ async function init() {
 
     const settings = loadSettings();
     state.isPinned = settings.pinned !== false;
-    $('btnPin').classList.toggle('active', state.isPinned);
+    renderPinButton();
     if (isTauri && !state.isPinned) invoke('set_always_on_top', { pinned: false }).catch(() => {});
     syncAutoStart();
     applyChangesHeight(settings.changesHeight);

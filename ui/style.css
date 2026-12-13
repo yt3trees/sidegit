@@ -561,6 +561,24 @@ body.is-docked .dock-handle {
   color: var(--text);
 }
 
+/* 最前面固定ボタン: 状態は背景色でなくアイコンの形で示す
+   固定中 = 塗りつぶしのピン、解除中 = 線だけのピンを薄く */
+.icon-btn.pin-btn .codicon {
+  transition: opacity 0.15s;
+}
+
+.icon-btn.pin-btn.pinned .codicon path {
+  fill: currentColor;
+}
+
+.icon-btn.pin-btn:not(.pinned) .codicon {
+  opacity: 0.55;
+}
+
+.icon-btn.pin-btn:not(.pinned):hover .codicon {
+  opacity: 1;
+}
+
 /* 画面端に隠すボタンは一番よく押すので、ほかより大きく、常に枠を見せて狙いやすくする */
 .icon-btn.dock-btn {
   width: 40px;
