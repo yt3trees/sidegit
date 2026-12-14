@@ -8,18 +8,25 @@ test('変更があるときの Pull は確認をキャンセルすれば開始�
   await expect(page.locator('#btnPull')).toBeEnabled();
 });
 
-for (const operation of ['Fetch', 'Pull']) {
+for (const operation of ['Fetch', 'Pull', 'Push']) {
   test(operation + ' の停止要求から終了通知まで再操作を防ぎ、終了後に状態を再取得する', async ({ page, app }) => {
-    const cmd = operation.toLowerCase() + '_repo';
+    const cmd = operation === 'Push' ? 'ext_push_branch' : operation.toLowerCase() + '_repo';
+    const workspace = page.locator('.workspace');
+    const bounds = await workspace.boundingBox();
     const trigger = page.locator('#btn' + operation);
     await app.hold(cmd);
     await trigger.click();
     if (operation === 'Pull') await page.locator('#modalButtons .primary').click();
     await app.wait(cmd);
+    const bar = page.getByRole('progressbar', { name: 'git ' + operation.toLowerCase() });
+    await expect(bar).toBeVisible();
+    await page.evaluate(cmd => git.pending[cmd].progress.onmessage('Writing objects: 63%'), cmd);
+    await expect(bar).toHaveAttribute('value', '63');
     const cancel = page.locator('#transfers button');
     await expect(cancel).toBeHidden();
     // プロセス ID の通知と Git 本体の終了は別イベント。停止要求の成功だけでは完了しない。
     await page.evaluate(cmd => git.pending[cmd].progress.onmessage({ id: 42 }), cmd);
+    expect(await workspace.boundingBox()).toEqual(bounds);
     await cancel.click();
     await expect(cancel).toBeDisabled();
     await expect(trigger).toBeDisabled();
@@ -28,6 +35,7 @@ for (const operation of ['Fetch', 'Pull']) {
     await app.finish(cmd, 'TRANSFER_CANCELLED');
     await expect(page.locator('#toastMsg')).toContainText('キャンセルしました');
     await expect(page.locator('.transfer')).toHaveCount(0);
+    expect(await workspace.boundingBox()).toEqual(bounds);
     await expect(trigger).toBeEnabled();
     expect((await app.calls('get_repo_status')).length).toBeGreaterThan(before);
   });

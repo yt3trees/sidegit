@@ -876,7 +876,7 @@
     } catch (e) {
       const raw = String(e && e.message ? e.message : e);
       if (window.SideGitTransfers.cancelled(e)) {
-        toast('Fetch をキャンセルしました');
+        toast('転送をキャンセルしました');
       } else if (conflictKind && raw.startsWith('CONFLICT:')) {
         await handleConflict(conflictKind, raw.slice('CONFLICT:'.length));
       } else if (raw.startsWith('UNMERGED:')) {
@@ -990,7 +990,7 @@
     ];
     if (r.kind === 'local') {
       items.push(
-        { label: 'Push', action: () => runOp(() => invoke('lv_push_branch', { repoPath: state.repo, name: r.name }), { busyMsg: `${r.name} を Push しています…`, okMsg: `${r.name} を Push しました`, errPrefix: 'Push できませんでした' }) },
+        { label: 'Push', action: () => runOp(() => window.SideGitTransfers.run(invoke, 'push', state.repo, 'lv_push_branch', { name: r.name }), { okMsg: `${r.name} を Push しました`, errPrefix: 'Push できませんでした' }) },
         { label: '名前を変更…', action: () => renameBranch(r) },
         { label: '削除…', danger: true, action: () => deleteBranch(r), disabled: isHead },
       );

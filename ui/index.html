@@ -1910,13 +1910,18 @@ async function restoreDockState() {
 // ---------------------------------------------------------------------------
 async function handlePush() {
   if (!hasRepo()) return;
+  const repo = state.currentRepo;
   await runBusy('push', $('btnPush'), async () => {
     try {
-      await invoke('ext_push_branch', { repoPath: state.currentRepo });
+      await window.SideGitTransfers.run(invoke, 'push', repo, 'ext_push_branch');
+      if (repo !== state.currentRepo) return;
       await refreshAll(true);
-      showToast('Push が完了しました', 'success');
+      if (repo === state.currentRepo) showToast('Push が完了しました', 'success');
     } catch (err) {
-      showError(err, 'Push できませんでした');
+      if (window.SideGitTransfers.cancelled(err)) {
+        showToast(basename(repo) + ' の Push をキャンセルしました');
+        if (repo === state.currentRepo) await refreshAll(true);
+      } else showError(err, basename(repo) + ' の Push に失敗しました');
     }
   });
 }

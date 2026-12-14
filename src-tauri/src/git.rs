@@ -119,19 +119,10 @@ pub(crate) async fn run_git(repo_path: &str, args: &[&str]) -> Result<String, St
     run_git_inner(repo_path, args, false, true).await
 }
 
-/// push 用。認証プロンプトで止まらないようにし、
-/// 一定時間で応答がなければ git を強制終了してエラーにする (見えないプロンプト待ちで永久に終わらないのを防ぐ)
-const NETWORK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
-
-pub(crate) async fn run_git_network(repo_path: &str, args: &[&str]) -> Result<String, String> {
-    match tokio::time::timeout(NETWORK_TIMEOUT, run_git_inner(repo_path, args, true, true)).await {
-        Ok(r) => r,
-        Err(_) => Err(format!(
-            "git {} が {} 秒以内に終わらなかったため中止しました。認証が必要か、ネットワーク・セキュリティソフトで遅くなっている可能性があります",
-            args.first().copied().unwrap_or(""),
-            NETWORK_TIMEOUT.as_secs()
-        )),
-    }
+pub(crate) async fn run_push(repo_path: &str, extra: &[&str], progress: Progress) -> Result<String, String> {
+    let mut args = vec!["push", "--progress"];
+    args.extend_from_slice(extra);
+    run_transfer(repo_path, &args, progress).await
 }
 
 /// pathspec のワイルドカード (*.rs など) を有効にして実行する。ユーザーが入力したパターン用 (履歴検索)
@@ -508,7 +499,7 @@ pub async fn get_commit_detail(repo_path: &str, hash: &str) -> Result<CommitDeta
 }
 
 pub async fn push_repo(repo_path: &str) -> Result<String, String> {
-    run_git_network(repo_path, &["push"]).await
+    run_push(repo_path, &[], Progress::new(|_| Ok(()))).await
 }
 
 pub async fn pull_repo(repo_path: &str, progress: Progress) -> Result<String, String> {
@@ -1050,7 +1041,7 @@ mod tests {
     }
 
     #[test]
-    fn fetch_reports_progress_and_pull_updates_worktree() {
+    fn fetch_pull_and_push_with_progress() {
         let dir = std::env::temp_dir().join(format!("sidegit_transfer_{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         sh(&dir, &["init", "-q", "origin"]);
@@ -1078,6 +1069,18 @@ mod tests {
             assert!(!client.join("test.txt").exists());
             pull_repo(path, Progress::new(|_| Ok(()))).await.unwrap();
             assert_eq!(std::fs::read_to_string(client.join("test.txt")).unwrap(), "updated");
+            sh(&client, &["checkout", "-qb", "publish"]);
+            sh(&client, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "publish"]);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let progress = Progress::new(move |msg| {
+                tx.send(msg).unwrap();
+                Ok(())
+            });
+            crate::ext_branches::ext_push_branch(path.into(), progress).await.unwrap();
+            assert!(rx.try_iter().any(|msg| matches!(msg,
+                tauri::ipc::InvokeResponseBody::Json(line) if line.contains('%')
+            )));
+            assert_eq!(sh(&client, &["rev-parse", "@{u}"]), sh(&origin, &["rev-parse", "publish"]));
         });
         std::fs::remove_dir_all(dir).unwrap();
     }

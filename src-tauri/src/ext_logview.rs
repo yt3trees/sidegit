@@ -1,6 +1,6 @@
 // Feature module: logview - ログ画面 (ブランチを選んで履歴を見る・2 つのブランチを比べる・マージする)
 use crate::ext_branches::parse_track;
-use crate::git::{parse_unified_diff, run_git, run_git_network, run_git_output, DiffResult};
+use crate::git::{parse_unified_diff, run_git, run_push, Progress, run_git_output, DiffResult};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -433,7 +433,7 @@ pub async fn lv_rebase_abort(repo_path: String) -> Result<String, String> {
 
 /// 指定したローカルブランチを Push する (上流が無ければ origin へ -u 付きで)
 #[tauri::command]
-pub async fn lv_push_branch(repo_path: String, name: String) -> Result<String, String> {
+pub async fn lv_push_branch(repo_path: String, name: String, progress: Progress) -> Result<String, String> {
     let name = valid_rev(&name)?;
     let upstream = run_git(&repo_path, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", &format!("{name}@{{u}}")])
         .await
@@ -442,7 +442,7 @@ pub async fn lv_push_branch(repo_path: String, name: String) -> Result<String, S
         .filter(|s| !s.is_empty());
     if let Some(up) = upstream {
         let (remote, branch) = up.split_once('/').ok_or_else(|| "上流ブランチ名が不正です".to_string())?;
-        return run_git_network(&repo_path, &["push", remote, &format!("{name}:{branch}")]).await;
+        return run_push(&repo_path, &[remote, &format!("{name}:{branch}")], progress).await;
     }
     let remotes = run_git(&repo_path, &["remote"]).await.unwrap_or_default();
     let names: Vec<&str> = remotes.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
@@ -451,7 +451,7 @@ pub async fn lv_push_branch(repo_path: String, name: String) -> Result<String, S
     } else {
         *names.first().ok_or_else(|| "リモートが設定されていません".to_string())?
     };
-    run_git_network(&repo_path, &["push", "-u", remote, name]).await
+    run_push(&repo_path, &["-u", remote, name], progress).await
 }
 
 #[cfg(test)]

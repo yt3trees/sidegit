@@ -13,7 +13,7 @@ window.SideGitTransfers = (() => {
     }
   }
 
-  function run(invoke, operation, repo) {
+  function run(invoke, operation, repo, command = operation + '_repo', args = {}) {
     const key = operation + ':' + repo;
     if (active.has(key)) return active.get(key).promise;
     const row = document.createElement('div');
@@ -71,7 +71,7 @@ window.SideGitTransfers = (() => {
     };
     render();
     const timer = setInterval(render, 1000);
-    const promise = invoke(operation + '_repo', { repoPath: repo, progress }).finally(() => {
+    const promise = invoke(command, { ...args, repoPath: repo, progress }).finally(() => {
       clearInterval(timer);
       row.remove();
       active.delete(key);
