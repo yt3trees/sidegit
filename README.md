@@ -65,15 +65,26 @@ Windows では Node.js 22 と Microsoft Edge を使います。プロジェク�
 
 ```powershell
 npm ci            # 初回と package-lock.json の更新時
-npm test          # 全テストを実行
+npm test          # UI テストを全件実行
 npm run test:ui   # 操作ごとの画面を確認しながら実行
 ```
 
 Playwright がメイン画面 (368×760) とログ画面 (1280×800) の HTML を直接開きます。Windows 以外では事前に `npx playwright install chromium` が必要です。
 
 - メイン画面は `tests/fixture.js` で Tauri の呼び出しを記録し、テスト用の応答を返します。ログ画面は同梱のデモデータを使います。実際の Git 操作、Rust 側の処理、OS のウィンドウ制御は対象外です。
+- `tests/ime.spec.js` は変換中のキーイベントを再現し、Enter や Esc で意図しない操作が起きないか確認します。OS の IME や候補ウィンドウ自体は操作しません。
 - 不具合を再現する際は `tests/*.spec.js` に操作手順と期待する表示を追加します。処理中の切り替えは `tests/switch.spec.js` のように `app.hold` → `app.wait` → 別の画面操作 → `app.finish` で応答順を制御できます。
 - 失敗時は `test-results/` 内のスクリーンショットと `trace.zip` を確認してください。`npx playwright show-trace "trace.zip のパス"` で各操作の前後を確認できます。GitHub Actions でも失敗時にこれらを7日間保存します。
+
+## Rust と Git の回帰テスト
+
+Git と Tauri のビルド環境がある Windows で、プロジェクトのルートから実行します。
+
+```powershell
+cargo test --manifest-path src-tauri/Cargo.toml --locked --lib
+```
+
+`src-tauri/src/git_workflow_tests.rs` ではテストごとに一時リポジトリを作り、実際の Git を使って部分ステージ、スタッシュの復元、競合の中断、改名前の履歴などを確認します。外部リモートへの接続は不要です。GitHub Actions では UI と Rust を別々のジョブで実行します。
 
 ## ショートカット
 

@@ -229,7 +229,8 @@ pub async fn get_repo_status(repo_path: &str) -> Result<RepoStatus, String> {
                 }
             }
         } else if let Some(rest) = line.strip_prefix("? ") {
-            let path = rest.trim().to_string();
+            // 区切りの空白は除去済み。ファイル名の先頭空白を消すと別ファイルを操作してしまう。
+            let path = rest.to_string();
             let (name, dir) = split_path_parts(&path);
             changes.push(FileChange {
                 path,
@@ -468,7 +469,8 @@ pub async fn fetch_repo(repo_path: &str, progress: Progress) -> Result<String, S
 }
 
 pub async fn stash_push(repo_path: &str) -> Result<String, String> {
-    run_git(repo_path, &["stash", "push", "--include-untracked", "-m", "SideGit: ブランチ切り替え前の退避"]).await
+    // 手動退避と同様、Git 内部の未追跡ファイル処理に --literal-pathspecs を渡さない。
+    run_git_glob(repo_path, &["stash", "push", "--include-untracked", "-m", "SideGit: ブランチ切り替え前の退避"]).await
 }
 
 pub async fn get_commit_detail(repo_path: &str, hash: &str) -> Result<CommitDetail, String> {

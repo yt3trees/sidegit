@@ -73,9 +73,9 @@ pub async fn get_file_history(
     limit: u32,
 ) -> Result<FileHistoryPage, String> {
     let limit = limit.clamp(1, 500);
-    let skip_arg = format!("--skip={skip}");
-    // 1 件余分に取得して続きがあるか判定する
-    let max_arg = format!("--max-count={}", limit + 1);
+    // --skip で改名コミットを飛ばすと --follow が旧名を追跡できない。
+    // 先頭から次ページの先頭まで取得し、旧名を引き継いでからページを切り出す。
+    let max_arg = format!("--max-count={}", u64::from(skip) + u64::from(limit) + 1);
     let raw = run_git(
         &repo_path,
         &[
@@ -84,7 +84,6 @@ pub async fn get_file_history(
             "-M",
             "--name-status",
             "--format=%x01%H%x1f%h%x1f%an%x1f%at%x1f%s",
-            &skip_arg,
             &max_arg,
             "--",
             &file_path,
@@ -127,6 +126,7 @@ pub async fn get_file_history(
             old_path,
         });
     }
+    entries.drain(..entries.len().min(skip as usize));
     let has_more = entries.len() > limit as usize;
     entries.truncate(limit as usize);
     Ok(FileHistoryPage { entries, has_more })

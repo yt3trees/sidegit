@@ -1,4 +1,6 @@
 mod git;
+#[cfg(test)]
+mod git_workflow_tests;
 #[cfg(windows)]
 mod transfer_job;
 mod ext_hunk;

@@ -87,7 +87,9 @@ pub async fn stash_push_ext(
         args.push("-m");
         args.push(msg);
     }
-    let out = run_git(&repo_path, &args).await?;
+    // Git 2.37 では --literal-pathspecs が stash 内部の未追跡ファイルの
+    // 片付けを妨げる。ここではファイル名を引数に渡さない。
+    let out = crate::git::run_git_glob(&repo_path, &args).await?;
     if out.contains("No local changes to save") {
         return Err("退避する変更がありません".to_string());
     }

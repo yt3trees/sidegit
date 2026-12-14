@@ -1,0 +1,528 @@
+//! 画面に渡す状態と実際の作業ツリー・インデックスを照合する。
+//! 各テストは専用のローカルリポジトリだけを使い、外部リモートには接続しない。
+use crate::{ext_branches, ext_history, ext_search, ext_stash, git};
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tauri::async_runtime::block_on;
+
+struct Repo(PathBuf);
+
+impl Repo {
+    fn new() -> Self {
+        // Git フックなどから呼ばれても、親プロセスのリポジトリを操作しない。
+        for key in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+        ] {
+            assert!(std::env::var_os(key).is_none(), "{key} が設定されています");
+        }
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "sidegit-workflow-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        // 既存のフォルダを再利用・削除せず、このテストが作成できた場合だけ所有する。
+        fs::create_dir(&path).unwrap();
+        let repo = Self(path);
+        repo.git(&["init", "-q", "-b", "main", "--template="]);
+        for (name, value) in [
+            ("user.name", "SideGit Test"),
+            ("user.email", "test@example.invalid"),
+            ("commit.gpgsign", "false"),
+            ("core.autocrlf", "false"),
+            ("core.hooksPath", ".git/empty-hooks"),
+            ("core.excludesFile", ".git/empty-ignore"),
+            ("diff.renames", "true"),
+        ] {
+            repo.git(&["config", "--local", name, value]);
+        }
+        repo
+    }
+
+    fn seeded() -> Self {
+        let repo = Self::new();
+        repo.commit("note.txt", "original\n", "最初のコミット");
+        repo
+    }
+
+    fn path(&self) -> &str {
+        self.0.to_str().unwrap()
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .current_dir(&self.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .trim_end()
+            .to_string()
+    }
+
+    fn write(&self, path: &str, body: &str) {
+        fs::write(self.0.join(path), body).unwrap();
+    }
+
+    fn read(&self, path: &str) -> String {
+        fs::read_to_string(self.0.join(path)).unwrap()
+    }
+
+    fn commit(&self, path: &str, body: &str, message: &str) {
+        self.write(path, body);
+        self.git(&["add", "--", path]);
+        self.git(&["commit", "-qm", message]);
+    }
+
+    fn status(&self) -> git::RepoStatus {
+        block_on(git::get_repo_status(self.path())).unwrap()
+    }
+
+    fn stashes(&self) -> Vec<ext_stash::StashEntry> {
+        block_on(ext_stash::stash_list(self.path().into())).unwrap()
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn empty_repository_has_no_commits_but_accepts_the_first_stage() {
+    let r = Repo::new();
+    assert!(block_on(git::get_commit_log(r.path(), 10))
+        .unwrap()
+        .is_empty());
+    r.write("初回.txt", "まだ履歴がない");
+    block_on(git::stage_file(r.path(), "初回.txt")).unwrap();
+    assert_eq!(r.status().changes[0].index_status, "A");
+    block_on(git::unstage_file(r.path(), "初回.txt")).unwrap();
+    assert_eq!(r.status().changes[0].work_status, "U");
+    assert_eq!(r.read("初回.txt"), "まだ履歴がない");
+}
+
+#[test]
+fn unstage_all_before_first_commit_preserves_files() {
+    let r = Repo::new();
+    r.write("a.txt", "a");
+    r.write("b.txt", "b");
+    block_on(git::stage_all(r.path())).unwrap();
+    assert_eq!(r.git(&["ls-files"]), "a.txt\nb.txt");
+    block_on(git::unstage_all(r.path())).unwrap();
+    assert_eq!(r.git(&["ls-files"]), "");
+    assert_eq!(r.status().changes.len(), 2);
+}
+
+#[test]
+fn partially_staged_file_shows_two_independent_diffs() {
+    let r = Repo::seeded();
+    r.write("note.txt", "index\n");
+    block_on(git::stage_file(r.path(), "note.txt")).unwrap();
+    r.write("note.txt", "work\n");
+    let status = r.status();
+    let file = &status.changes[0];
+    assert!(file.staged && file.unstaged);
+    for (staged, expected) in [(true, ["original", "index"]), (false, ["index", "work"])] {
+        let diff = block_on(git::get_working_diff(r.path(), "note.txt", staged, false)).unwrap();
+        let lines: Vec<_> = diff.hunks[0]
+            .lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect();
+        assert_eq!(lines, expected);
+    }
+}
+
+#[test]
+fn discard_only_reverts_the_unstaged_part() {
+    let r = Repo::seeded();
+    r.write("note.txt", "keep\n");
+    block_on(git::stage_all(r.path())).unwrap();
+    r.write("note.txt", "discard\n");
+    block_on(git::discard_file(r.path(), "note.txt", false)).unwrap();
+    assert_eq!(r.read("note.txt"), "keep\n");
+    assert_eq!(r.git(&["show", ":note.txt"]), "keep");
+    assert!(!r.status().changes[0].unstaged);
+}
+
+#[test]
+fn untracked_leading_space_does_not_select_the_other_file() {
+    let r = Repo::new();
+    // trim すると両方が同じパスになり、別ファイルをステージ・破棄してしまう。
+    r.write(" draft.txt", "先頭空白あり");
+    r.write("draft.txt", "先頭空白なし");
+    let files = r.status().changes;
+    assert_eq!(files.len(), 2);
+    let spaced = files.iter().find(|f| f.path == " draft.txt").unwrap();
+    block_on(git::stage_file(r.path(), &spaced.path)).unwrap();
+    assert_eq!(r.git(&["show", ": draft.txt"]), "先頭空白あり");
+    assert_eq!(
+        r.status()
+            .changes
+            .iter()
+            .find(|f| f.path == "draft.txt")
+            .unwrap()
+            .work_status,
+        "U"
+    );
+}
+
+#[test]
+fn staged_rename_keeps_the_new_japanese_path() {
+    let r = Repo::seeded();
+    let dest = "新しい メモ.txt";
+    r.git(&["mv", "note.txt", dest]);
+    let files = r.status().changes;
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].index_status, "R");
+    assert_eq!(files[0].path, dest);
+    block_on(git::commit_changes(r.path(), "名前変更", false)).unwrap();
+    let committed = block_on(git::get_commit_files(r.path(), "HEAD")).unwrap();
+    assert_eq!(committed[0].path, dest);
+    assert_eq!(committed[0].status, "R");
+}
+
+#[test]
+fn binary_file_has_no_selectable_lines_before_or_after_staging() {
+    let r = Repo::new();
+    fs::write(r.0.join("image.bin"), b"A\0B").unwrap();
+    for staged in [false, true] {
+        if staged {
+            block_on(git::stage_all(r.path())).unwrap();
+        }
+        let diff = block_on(git::get_working_diff(
+            r.path(),
+            "image.bin",
+            staged,
+            !staged,
+        ))
+        .unwrap();
+        assert!(diff.is_binary && diff.hunks.is_empty());
+        assert_eq!((diff.additions, diff.deletions), (0, 0));
+    }
+}
+
+#[test]
+fn empty_message_does_not_consume_staged_changes() {
+    let r = Repo::seeded();
+    r.write("note.txt", "new\n");
+    block_on(git::stage_all(r.path())).unwrap();
+    assert!(block_on(git::commit_changes(r.path(), " \n\t ", false)).is_err());
+    assert_eq!(r.git(&["rev-list", "--count", "HEAD"]), "1");
+    assert!(r.status().changes[0].staged);
+}
+
+#[test]
+fn amend_replaces_head_without_creating_a_second_commit() {
+    let r = Repo::seeded();
+    let before = r.git(&["rev-parse", "HEAD"]);
+    block_on(git::commit_changes(
+        r.path(),
+        "修正後\n\n本文1\n本文2",
+        true,
+    ))
+    .unwrap();
+    let detail = block_on(git::get_commit_detail(r.path(), "HEAD")).unwrap();
+    assert_ne!(detail.hash, before);
+    assert_eq!(detail.subject, "修正後");
+    assert_eq!(detail.body, "本文1\n本文2");
+    assert_eq!(r.git(&["rev-list", "--count", "HEAD"]), "1");
+}
+
+#[test]
+fn undo_restores_the_message_and_preserves_later_work() {
+    let r = Repo::seeded();
+    let original = r.git(&["rev-parse", "HEAD"]);
+    r.commit("note.txt", "second\n", "件名\n\nメッセージ");
+    r.write("note.txt", "third\n");
+    let message = block_on(ext_stash::undo_last_commit(r.path().into())).unwrap();
+    assert_eq!(message, "件名\n\nメッセージ");
+    assert_eq!(r.git(&["rev-parse", "HEAD"]), original);
+    assert_eq!(r.git(&["show", ":note.txt"]), "second");
+    assert_eq!(r.read("note.txt"), "third\n");
+}
+
+#[test]
+fn undo_first_commit_is_rejected() {
+    let r = Repo::seeded();
+    let info = block_on(ext_stash::undo_commit_info(r.path().into())).unwrap();
+    assert!(!info.has_parent);
+    assert!(block_on(ext_stash::undo_last_commit(r.path().into())).is_err());
+    assert!(r.status().changes.is_empty());
+}
+
+#[test]
+fn nested_repository_is_protected_from_discard() {
+    let r = Repo::seeded();
+    r.git(&["init", "-q", "--template=", "nested"]);
+    r.write("nested/important.txt", "残す");
+    let result = block_on(git::discard_file(r.path(), "nested/", true));
+    assert!(result.is_err());
+    assert_eq!(r.read("nested/important.txt"), "残す");
+}
+
+#[test]
+fn stash_pop_restores_untracked_files_only_when_requested() {
+    let r = Repo::seeded();
+    r.write("new.txt", "未追跡\n");
+    r.write("note.txt", "作業中\n");
+    block_on(ext_stash::stash_push_ext(
+        r.path().into(),
+        Some("一時保存".into()),
+        Some(true),
+    ))
+    .unwrap();
+    assert!(
+        r.status().changes.is_empty(),
+        "{}",
+        r.git(&["status", "--short"])
+    );
+    let list = r.stashes();
+    assert_eq!(list[0].message, "一時保存");
+    block_on(ext_stash::stash_pop(
+        r.path().into(),
+        0,
+        Some(list[0].sha.clone()),
+    ))
+    .unwrap();
+    assert_eq!(r.read("note.txt"), "作業中\n");
+    assert_eq!(r.read("new.txt"), "未追跡\n");
+    assert!(r.stashes().is_empty());
+}
+
+#[test]
+fn branch_switch_stash_clears_untracked_files_but_preserves_ignored_files() {
+    // 切り替え先に同名のファイルがあると、退避漏れによって checkout が失敗する。
+    let r = Repo::seeded();
+    r.git(&["switch", "-qc", "target"]);
+    r.commit("new.txt", "target\n", "target file");
+    r.git(&["switch", "-q", "main"]);
+    r.write(".git/empty-ignore", "local.tmp\n");
+    r.write("local.tmp", "ignored\n");
+    r.write("new.txt", "work\n");
+    block_on(git::stash_push(r.path())).unwrap();
+    r.git(&["switch", "-q", "target"]);
+    assert_eq!(r.read("new.txt"), "target\n");
+    assert_eq!(r.read("local.tmp"), "ignored\n");
+    assert_eq!(r.git(&["show", "stash@{0}^3:new.txt"]), "work");
+}
+
+#[test]
+fn stash_apply_keeps_the_entry_and_leaves_untracked_files_alone() {
+    let r = Repo::seeded();
+    r.write("note.txt", "保存分\n");
+    r.write("new.txt", "保存対象外\n");
+    block_on(ext_stash::stash_push_ext(
+        r.path().into(),
+        None,
+        Some(false),
+    ))
+    .unwrap();
+    assert_eq!(r.read("note.txt"), "original\n");
+    assert_eq!(r.read("new.txt"), "保存対象外\n");
+    let sha = r.stashes()[0].sha.clone();
+    block_on(ext_stash::stash_apply(
+        r.path().into(),
+        0,
+        Some(sha.clone()),
+    ))
+    .unwrap();
+    assert_eq!(r.read("note.txt"), "保存分\n");
+    assert_eq!(r.stashes()[0].sha, sha);
+}
+
+#[test]
+fn stale_stash_index_never_applies_or_drops_a_different_entry() {
+    let r = Repo::seeded();
+    // 他のクライアントが退避すると、画面の stash@{0} は実際には stash@{1} になる。
+    r.write("note.txt", "first\n");
+    r.git(&["stash", "push", "-m", "first"]);
+    let old = r.stashes()[0].sha.clone();
+    r.write("note.txt", "second\n");
+    r.git(&["stash", "push", "-m", "second"]);
+    let path = r.path().to_string();
+    assert!(block_on(ext_stash::stash_drop(path.clone(), 0, Some(old.clone()))).is_err());
+    assert!(block_on(ext_stash::stash_pop(path.clone(), 0, Some(old.clone()))).is_err());
+    assert!(block_on(ext_stash::stash_apply(path.clone(), 0, Some(old.clone()))).is_err());
+    assert_eq!(r.stashes().len(), 2);
+    assert_eq!(r.read("note.txt"), "original\n");
+    block_on(ext_stash::stash_drop(path, 1, Some(old))).unwrap();
+    assert_eq!(r.stashes()[0].message, "second");
+}
+
+#[test]
+fn conflicting_pop_keeps_the_stash_for_recovery() {
+    let r = Repo::seeded();
+    r.write("note.txt", "stash\n");
+    r.git(&["stash", "push", "-m", "saved"]);
+    let sha = r.stashes()[0].sha.clone();
+    r.commit("note.txt", "branch\n", "競合する変更");
+    let err = block_on(ext_stash::stash_pop(r.path().into(), 0, Some(sha.clone()))).unwrap_err();
+    assert!(err.contains("note.txt"));
+    assert_eq!(r.stashes()[0].sha, sha);
+    assert!(r.status().changes[0].conflicted);
+}
+
+#[test]
+fn unmerged_branch_requires_force_and_current_branch_cannot_be_deleted() {
+    let r = Repo::seeded();
+    let path = r.path().to_owned();
+    block_on(git::create_branch(&path, "feature/a")).unwrap();
+    r.commit("change.txt", "a\n", "新規変更");
+    assert!(block_on(ext_branches::ext_delete_branch(
+        path.clone(),
+        "feature/a".into(),
+        true
+    ))
+    .is_err());
+    block_on(git::checkout_branch(&path, "main", false)).unwrap();
+    let err = block_on(ext_branches::ext_delete_branch(
+        path.clone(),
+        "feature/a".into(),
+        false,
+    ))
+    .unwrap_err();
+    assert!(err.starts_with("UNMERGED:"), "{err}");
+    assert_ne!(r.git(&["branch", "--list", "feature/a"]), "");
+    block_on(ext_branches::ext_delete_branch(
+        path,
+        "feature/a".into(),
+        true,
+    ))
+    .unwrap();
+    assert_eq!(r.git(&["branch", "--list", "feature/a"]), "");
+}
+
+#[test]
+fn merge_conflict_and_abort_restore_the_previous_state() {
+    let r = Repo::seeded();
+    r.git(&["checkout", "-qb", "topic"]);
+    r.commit("note.txt", "topic\n", "別の変更");
+    r.git(&["checkout", "-q", "main"]);
+    r.commit("note.txt", "main\n", "元の変更");
+    let before = r.git(&["rev-parse", "HEAD"]);
+    let err = block_on(ext_branches::ext_merge_branch(
+        r.path().into(),
+        "topic".into(),
+    ))
+    .unwrap_err();
+    assert_eq!(err, "CONFLICT:note.txt");
+    let during = r.status();
+    assert_eq!(during.operation.as_deref(), Some("merge"));
+    assert_eq!(during.changes[0].work_status, "!");
+    block_on(ext_branches::ext_merge_abort(r.path().into())).unwrap();
+    assert_eq!(r.git(&["rev-parse", "HEAD"]), before);
+    assert_eq!(r.read("note.txt"), "main\n");
+    assert!(r.status().operation.is_none());
+    assert!(r.status().changes.is_empty());
+}
+
+#[test]
+fn history_follows_renames_across_page_boundaries() {
+    let r = Repo::seeded();
+    let new_name = "リネーム 後.txt";
+    r.git(&["mv", "note.txt", new_name]);
+    r.git(&["commit", "-qm", "移動"]);
+    r.commit(new_name, "edit\n", "修正");
+    let page = |skip| {
+        block_on(ext_history::get_file_history(
+            r.path().into(),
+            new_name.into(),
+            skip,
+            2,
+        ))
+        .unwrap()
+    };
+    let first = page(0);
+    assert!(first.has_more);
+    assert_eq!(first.entries.len(), 2);
+    let rename = &first.entries[1];
+    assert_eq!(rename.path, new_name);
+    assert_eq!(rename.old_path.as_deref(), Some("note.txt"));
+    let last = page(2);
+    assert!(!last.has_more);
+    assert_eq!(last.entries.len(), 1);
+    assert_eq!(last.entries[0].path, "note.txt");
+}
+
+#[test]
+fn blame_distinguishes_uncommitted_lines_from_head() {
+    let r = Repo::seeded();
+    r.write("note.txt", "original\n未コミット\n");
+    let blame = |rev| {
+        block_on(ext_history::get_file_blame(
+            r.path().into(),
+            "note.txt".into(),
+            rev,
+        ))
+        .unwrap()
+    };
+    let current = blame(None);
+    assert_eq!(current.lines.len(), 2);
+    assert!(!current.commits[&current.lines[0].hash].uncommitted);
+    assert!(current.commits[&current.lines[1].hash].uncommitted);
+    assert_eq!(current.lines[1].text, "未コミット");
+    assert_eq!(blame(Some("HEAD".into())).lines.len(), 1);
+}
+
+#[test]
+fn search_uses_literal_message_but_glob_path() {
+    let r = Repo::seeded();
+    r.commit("one.rs", "1\n", "fix [ui] first");
+    r.commit("other.txt", "2\n", "fix [ui] second");
+    r.commit("two.rs", "3\n", "fix u third");
+    let result = block_on(ext_search::search_commits(
+        r.path().into(),
+        Some("[ui]".into()),
+        None,
+        Some("*.rs".into()),
+        None,
+        None,
+        None,
+        None,
+    ))
+    .unwrap();
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(result.hits[0].subject, "fix [ui] first");
+}
+
+#[test]
+fn search_limit_does_not_hide_the_last_page_or_duplicate_hash_hits() {
+    let r = Repo::seeded();
+    let hash = r.git(&["rev-parse", "HEAD"]);
+    r.commit("two.txt", "2\n", "second");
+    let search = |text, limit| {
+        block_on(ext_search::search_commits(
+            r.path().into(),
+            text,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(limit),
+        ))
+        .unwrap()
+    };
+    let first = search(None, 1);
+    assert_eq!(first.hits.len(), 1);
+    assert!(first.has_more);
+    assert!(!search(None, 2).has_more);
+    let by_hash = search(Some(hash[..9].into()), 2);
+    assert_eq!(by_hash.hits.len(), 1);
+    assert_eq!(by_hash.hits[0].hash, hash);
+}
