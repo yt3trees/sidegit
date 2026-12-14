@@ -6,7 +6,7 @@ body.log-window {
 
 .lv-app {
   display: grid;
-  grid-template-rows: 40px 1fr;
+  grid-template-rows: 40px auto 1fr;
   height: 100vh;
   background: var(--bg);
 }

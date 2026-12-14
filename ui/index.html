@@ -203,6 +203,7 @@
       </div>
     </div>
 
+    <div id="transfers"></div>
     <!-- Main Split Workspace -->
     <div class="workspace">
       <aside class="sidebar" id="sidebar">
@@ -296,6 +297,7 @@
   </div>
 
   <script src="diff-render.js"></script>
+  <script src="js/transfers.js"></script>
   <script>
 (() => {
 const { escapeHtml, loadSettings, saveSettings } = window.SideGitDiff;
@@ -337,6 +339,8 @@ const statusClass = (code) => (code === '!' ? 'conflict' : code);
 const state = {
   repos: [],
   currentRepo: '',
+  repoVersion: 0,
+  statusError: '',
   status: null,
   commits: [],
   logState: 'ready', // 'loading' | 'ready' | 'error'
@@ -777,27 +781,51 @@ async function removeRepoByPath(path) {
   showToast(`「${name}」を一覧から外しました (フォルダは削除されていません)`);
 }
 
+const drafts = new Map();
 async function selectRepo(path) {
+  const version = ++state.repoVersion;
+  ++refreshSeq;
+  if (state.currentRepo) drafts.set(state.currentRepo, $('commitMessage').value);
   state.currentRepo = path;
+  $('commitMessage').value = drafts.get(path) || '';
+  closeAllPopovers();
+  closePalette();
+  hideToast();
+  state.status = null;
+  state.statusError = '';
+  state.commits = [];
+  state.branches = [];
+  $('branchList').replaceChildren();
+  $('branchFilter').value = '';
+  state.logState = hasRepo() ? 'loading' : 'ready';
+  state.logError = '';
+  state.logFilter = '';
+  $('logSearch').value = '';
+  $('logSearch').dispatchEvent(new Event('input'));
+  $('changesList').scrollTop = $('graphList').scrollTop = 0;
+  window.SideGitTransfers.select(path);
+  if (!isTauri) postToFrame('diff-data', null);
   if (isTauri) saveSettings({ lastRepo: path || '' });
   state.expandedCommitHash = null;
-  state.commitFilesCache.clear();
-  state.commitDetailCache.clear();
+  state.commitFilesCache = new Map();
+  state.commitDetailCache = new Map();
   state.selectedDiffKey = null;
   state.currentDiff = null;
   state.amendMode = false;
   state.logLimit = LOG_PAGE;
   renderRepoSelect();
+  renderAll();
 
-  if (isTauri && path) {
+  if (isTauri) {
     try {
       await invoke('watch_repo', { repoPath: path });
     } catch (err) {
       console.warn('watch_repo failed:', err);
     }
   }
+  if (version !== state.repoVersion) return;
   await refreshAll();
-  if (hasRepo() && loadSettings().autoFetch) doFetch(true);
+  if (version === state.repoVersion && hasRepo() && loadSettings().autoFetch) doFetch(true);
 }
 
 async function addRepo(path) {
@@ -885,7 +913,13 @@ async function runRefresh(silent, seq) {
       if (stale()) return;
       status.changes = normalizeChanges(status.changes);
       state.status = status;
+      state.statusError = '';
       renderAll();
+    }, (err) => {
+      if (stale()) return;
+      state.statusError = String(err);
+      renderAll();
+      throw err;
     });
     if (state.commits.length === 0) {
       state.logState = 'loading';
@@ -926,7 +960,13 @@ function renderAll() {
 
 function renderHeader() {
   const s = state.status;
-  const branch = s ? s.branch : '未選択';
+  const branch = s ? s.branch : !hasRepo() ? '未選択' : state.statusError ? '取得失敗' : '読み込み中…';
+  $('btnBranchPicker').disabled = !s;
+  for (const op of ['pull', 'fetch']) {
+    const btn = $(op === 'pull' ? 'btnPull' : 'btnFetch');
+    setBusy(btn, state.busy.has(op + ':' + state.currentRepo));
+    if (!s && op === 'pull') btn.disabled = true;
+  }
   $('branchName').textContent = branch;
   $('commitMessage').placeholder = s ? `メッセージ (Ctrl+Enter で "${branch}" にコミット)` : 'コミットメッセージ (Ctrl+Enter でコミット)';
   $('btnBranchPicker').title = s ? `ブランチ: ${branch}${s.upstream ? ` (追跡: ${s.upstream})` : ''}\nクリックで切り替え / 新規作成` : 'リポジトリを選択してください';
@@ -1117,6 +1157,14 @@ function renderChanges() {
     renderWelcome(list);
     return;
   }
+  if (!state.status) {
+    const note = document.createElement('div');
+    note.className = 'empty-note';
+    note.textContent = state.statusError ? '変更の取得に失敗しました' : '変更を読み込み中…';
+    note.title = state.statusError;
+    list.append(note);
+    return;
+  }
 
   const staged = stagedChanges();
   const unstaged = unstagedChanges();
@@ -1173,11 +1221,13 @@ function updateCommitState() {
 }
 
 async function enterAmendMode() {
+  const version = state.repoVersion;
   state.amendMode = true;
   const input = $('commitMessage');
   if (!input.value.trim() && hasRepo()) {
     try {
       const d = await invoke('get_commit_detail', { repoPath: state.currentRepo, hash: 'HEAD' });
+      if (version !== state.repoVersion || !state.amendMode) return;
       if (d && !input.value.trim()) input.value = d.body ? `${d.subject}\n\n${d.body}` : d.subject;
     } catch (err) {
       console.warn(err);
@@ -1239,9 +1289,12 @@ async function handleCommit() {
   const message = input.value.trim();
   const amend = state.amendMode;
 
+  const repo = state.currentRepo;
   await runBusy('commit', $('btnCommit'), async () => {
     try {
-      await invoke('commit_changes', { repoPath: state.currentRepo, message, amend });
+      await invoke('commit_changes', { repoPath: repo, message, amend });
+      drafts.delete(repo);
+      if (repo !== state.currentRepo) return;
       input.value = '';
       state.amendMode = false;
       state.commitFilesCache.clear();
@@ -1552,13 +1605,15 @@ async function toggleCommitFiles(commit) {
   renderGraph();
 
   const repo = state.currentRepo;
+  const { commitFilesCache, commitDetailCache } = state;
   const tasks = [];
   if (!state.commitFilesCache.has(commit.hash)) {
     tasks.push(
       invoke('get_commit_files', { repoPath: repo, hash: commit.hash })
-        .then((files) => state.commitFilesCache.set(commit.hash, files))
+        .then((files) => commitFilesCache.set(commit.hash, files))
         .catch((err) => {
-          state.commitFilesCache.set(commit.hash, []);
+          if (commitFilesCache !== state.commitFilesCache) return;
+          commitFilesCache.set(commit.hash, []);
           showError(err);
         })
     );
@@ -1566,7 +1621,7 @@ async function toggleCommitFiles(commit) {
   if (!state.commitDetailCache.has(commit.hash)) {
     tasks.push(
       invoke('get_commit_detail', { repoPath: repo, hash: commit.hash })
-        .then((d) => d && state.commitDetailCache.set(commit.hash, d))
+        .then((d) => d && commitDetailCache.set(commit.hash, d))
         .catch((err) => console.warn(err))
     );
   }
@@ -1670,6 +1725,7 @@ function markSelection(key) {
 }
 
 async function openWorkingDiff(file, group) {
+  const version = state.repoVersion;
   markSelection(`work:${group}:${file.path}`);
   const untracked = group === 'u' && file.workStatus === 'U';
   try {
@@ -1679,6 +1735,7 @@ async function openWorkingDiff(file, group) {
       staged: group === 's',
       isUntracked: untracked,
     });
+    if (version !== state.repoVersion) return;
     const conflicted = group === 'u' && file.workStatus === '!';
     await showDiff(diff, { kind: 'work', group, path: file.path, untracked, conflicted, label: group === 's' ? 'ステージ済み' : (conflicted ? '競合' : (untracked ? '未追跡' : '未ステージ')) });
   } catch (err) {
@@ -1687,6 +1744,7 @@ async function openWorkingDiff(file, group) {
 }
 
 async function openCommitFileDiff(commit, file) {
+  const version = state.repoVersion;
   markSelection(`commit:${commit.hash}:${file.path}`);
   try {
     const diff = await invoke('get_commit_file_diff', {
@@ -1694,6 +1752,7 @@ async function openCommitFileDiff(commit, file) {
       hash: commit.hash,
       filePath: file.path,
     });
+    if (version !== state.repoVersion) return;
     await showDiff(diff, { kind: 'commit', hash: commit.hash, path: file.path, label: commit.shortHash });
   } catch (err) {
     showError(err);
@@ -1862,7 +1921,8 @@ async function handlePush() {
 }
 
 async function handlePull() {
-  if (!hasRepo()) return;
+  if (!hasRepo() || !state.status) return;
+  const repo = state.currentRepo;
   if (state.status && state.status.changes.length > 0) {
     const ok = await askChoice({
       title: '未コミットの変更があります',
@@ -1874,37 +1934,51 @@ async function handlePull() {
     });
     if (!ok) return;
   }
-  await runBusy('pull', $('btnPull'), async () => {
+  if (repo !== state.currentRepo) return;
+  await runBusy('pull:' + repo, null, async () => {
+    renderHeader();
     try {
-      await invoke('pull_repo', { repoPath: state.currentRepo });
+      await window.SideGitTransfers.run(invoke, 'pull', repo);
+      state.lastFetch.set(repo || '__preview__', Date.now());
+      if (repo !== state.currentRepo) return;
       state.commitFilesCache.clear();
-      state.lastFetch.set(state.currentRepo || '__preview__', Date.now());
       await refreshAll(true);
-      showToast('Pull が完了しました', 'success');
+      if (repo === state.currentRepo) showToast('Pull が完了しました', 'success');
     } catch (err) {
-      showError(err, 'Pull できませんでした');
+      if (window.SideGitTransfers.cancelled(err)) {
+        showToast(basename(repo) + ' の Pull をキャンセルしました');
+        if (repo === state.currentRepo) await refreshAll(true);
+      } else if (repo === state.currentRepo) {
+        showError(err, 'Pull できませんでした');
+        await refreshAll(true);
+      } else showError(err, basename(repo) + ' の Pull に失敗しました');
     }
   });
+  renderHeader();
 }
 
 async function doFetch(silent = false) {
   if (!hasRepo()) return;
   const repo = state.currentRepo;
-  await runBusy('fetch', $('btnFetch'), async () => {
+  await runBusy('fetch:' + repo, null, async () => {
+    renderHeader();
     try {
-      await invoke('fetch_repo', { repoPath: repo });
+      await window.SideGitTransfers.run(invoke, 'fetch', repo);
       state.lastFetch.set(repo || '__preview__', Date.now());
       if (repo === state.currentRepo) await refreshAll(true);
-      if (!silent) {
+      if (!silent && repo === state.currentRepo) {
         const b = state.status ? state.status.behind : 0;
         showToast(b > 0 ? `fetch 完了: Pull できるコミットが ${b} 件あります` : 'fetch 完了: リモートに新しいコミットはありません', 'success');
       }
     } catch (err) {
-      if (!silent) showError(err, 'fetch できませんでした');
+      if (window.SideGitTransfers.cancelled(err)) {
+        showToast(basename(repo) + ' の fetch をキャンセルしました');
+        if (repo === state.currentRepo) await refreshAll(true);
+      } else if (!silent) showError(err, basename(repo) + ' の fetch に失敗しました');
       else console.warn('auto fetch failed:', err);
     }
   });
-  renderFetchAge();
+  renderHeader();
 }
 
 let autoFetchTimer = null;
@@ -1930,9 +2004,13 @@ function closeBranchPopover() {
 
 async function loadBranches() {
   if (!hasRepo()) return [];
+  const version = state.repoVersion;
   try {
-    state.branches = await invoke('ext_list_branches', { repoPath: state.currentRepo });
+    const branches = await invoke('ext_list_branches', { repoPath: state.currentRepo });
+    if (version !== state.repoVersion) return null;
+    state.branches = branches;
   } catch (err) {
+    if (version !== state.repoVersion) return null;
     state.branches = [];
     throw err;
   }
@@ -1957,8 +2035,7 @@ async function openBranchPopover() {
   $('branchList').innerHTML = '<div class="empty-note">読み込み中...</div>';
   input.focus();
   try {
-    await loadBranches();
-    renderBranchList();
+    if (await loadBranches()) renderBranchList();
   } catch (err) {
     $('branchList').innerHTML = `<div class="empty-note">${escapeHtml(String(err))}</div>`;
   }
@@ -2055,11 +2132,15 @@ async function stashIfNeeded(choice) {
 
 async function handleCheckoutBranch(branch) {
   closeBranchPopover();
-  if (branch.isCurrent) return;
+  if (branch.isCurrent || !state.status) return;
+  const version = state.repoVersion;
   const choice = await confirmDirtySwitch(branch.name);
-  if (!choice || !(await stashIfNeeded(choice))) return;
+  if (!choice || version !== state.repoVersion || !(await stashIfNeeded(choice))) return;
+  if (version !== state.repoVersion) return;
   try {
     await invoke('checkout_branch', { repoPath: state.currentRepo, branchName: branch.name, isRemote: branch.isRemote });
+    if (version !== state.repoVersion) return;
+    state.branches = [];
     state.commitFilesCache.clear();
     state.expandedCommitHash = null;
     await refreshAll(true);
@@ -2072,8 +2153,11 @@ async function handleCheckoutBranch(branch) {
 async function handleCreateBranch(name) {
   closeBranchPopover();
   if (!name) return;
+  const version = state.repoVersion;
   try {
     await invoke('create_branch', { repoPath: state.currentRepo, newBranchName: name });
+    if (version !== state.repoVersion) return;
+    state.branches = [];
     state.commitFilesCache.clear();
     await refreshAll(true);
     showToast(`新規ブランチを作成しました: ${name}`, 'success');
@@ -2287,7 +2371,7 @@ async function openPalette() {
   input.focus();
   if (hasRepo()) {
     try {
-      await loadBranches();
+      if (!await loadBranches()) return;
       palette.items = paletteCommands();
       renderPalette();
     } catch {

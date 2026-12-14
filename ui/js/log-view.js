@@ -583,6 +583,7 @@
         invoke('get_commit_detail', { repoPath: state.repo, hash }),
         invoke('get_commit_files', { repoPath: state.repo, hash }),
       ]);
+      if (seq !== detailSeq) return;
       detailCache.set(hash, { detail, files: files || [] });
       if (seq === detailSeq && state.selected === hash) renderDetail();
     } catch (e) {
@@ -874,7 +875,9 @@
       return true;
     } catch (e) {
       const raw = String(e && e.message ? e.message : e);
-      if (conflictKind && raw.startsWith('CONFLICT:')) {
+      if (window.SideGitTransfers.cancelled(e)) {
+        toast('Fetch をキャンセルしました');
+      } else if (conflictKind && raw.startsWith('CONFLICT:')) {
         await handleConflict(conflictKind, raw.slice('CONFLICT:'.length));
       } else if (raw.startsWith('UNMERGED:')) {
         throw e;
@@ -1106,6 +1109,19 @@
   function setRepo(repo) {
     if (repo === state.repo) return false;
     state.repo = repo || '';
+    window.SideGitTransfers.select(state.repo);
+    ++loadSeq;
+    ++detailSeq;
+    ++cmpSeq;
+    ++diffSeq;
+    state.repoName = state.head = state.logError = state.cmpError = '';
+    state.headBranch = null;
+    state.changes = [];
+    state.logState = repo ? 'loading' : 'idle';
+    state.cmpState = 'idle';
+    state.search = state.author = $('lvSearch').value = '';
+    $('lvAuthor').replaceChildren();
+    $('lvDetail').replaceChildren();
     state.commits = [];
     state.refs = [];
     state.limit = PAGE;
@@ -1119,6 +1135,8 @@
     state.hidden = new Set(view.hidden || []);
     state.method = view.method || 'no-ff';
     closeDiff();
+    buildGraph();
+    renderAll();
     return true;
   }
 
@@ -1130,7 +1148,7 @@
   $('lvFetch').addEventListener('click', async () => {
     const btn = $('lvFetch');
     btn.classList.add('busy');
-    await runOp(() => invoke('fetch_repo', { repoPath: state.repo }), { busyMsg: 'Fetch しています…', okMsg: 'Fetch しました', errPrefix: 'Fetch できませんでした' });
+    await runOp(() => window.SideGitTransfers.run(invoke, 'fetch', state.repo), { okMsg: 'Fetch しました', errPrefix: 'Fetch できませんでした' });
     btn.classList.remove('busy');
   });
 
@@ -1182,7 +1200,7 @@
   addEventListener('storage', (e) => {
     if (e.key !== 'sidegit.settings.v1' || !isTauri) return;
     const repo = loadSettings().lastRepo || '';
-    if (!repo || !setRepo(repo)) return;
+    if (!setRepo(repo)) return;
     if (state.shown) loadAll();
     else state.dirty = true;
   });

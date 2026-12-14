@@ -1129,10 +1129,46 @@ body.is-mini .sidebar {
   border-bottom: none;
 }
 
+#transfers {
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.transfer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 6px;
+  padding: 5px 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.transfer div {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.transfer progress {
+  grid-column: 1 / -1;
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin-top: 3px;
+  accent-color: var(--blue);
+}
+
+.transfer button[hidden] { display: none; }
+.transfer [role="alert"] { grid-column: 1 / -1; color: var(--red); }
+
 .changes-list {
   flex: 1;
   overflow-y: auto;
-  padding: 4px 6px 6px;
+  padding: 0 6px 6px;
+  scroll-padding-top: 30px;
 }
 
 .welcome {
@@ -1176,6 +1212,10 @@ body.is-mini .sidebar {
 }
 
 .group-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
   display: flex;
   align-items: center;
   gap: 5px;

@@ -41,18 +41,20 @@
   }
 
   async function loadStashes() {
-    if (!hasRepo()) {
+    const { currentRepo: repo, repoVersion } = state;
+    if (stashRepo !== repo || !hasRepo()) {
       stashes = [];
-      stashRepo = '';
+      stashRepo = repo;
+      lastKey = '';
+      expanded.clear();
+      formOpen = false;
       render();
-      return;
     }
-    const repo = state.currentRepo;
+    if (!hasRepo()) return;
     try {
       const list = await invoke('stash_list', { repoPath: repo });
-      if (repo !== state.currentRepo) return;
+      if (repoVersion !== state.repoVersion) return;
       const key = repo + JSON.stringify(list);
-      stashRepo = repo;
       if (key === lastKey) return;
       lastKey = key;
       stashes = list;
@@ -243,22 +245,26 @@
   }
 
   async function loadFiles(st) {
+    const cache = state.commitFilesCache;
     if (state.commitFilesCache.has(st.sha)) return;
     const repo = state.currentRepo;
     try {
       const files = await invoke('get_commit_files', { repoPath: repo, hash: st.sha });
-      state.commitFilesCache.set(st.sha, files);
+      cache.set(st.sha, files);
     } catch (err) {
-      state.commitFilesCache.set(st.sha, []);
+      if (cache !== state.commitFilesCache) return;
+      cache.set(st.sha, []);
       showError(err);
     }
     if (repo === state.currentRepo) render();
   }
 
   async function openStashFileDiff(st, cf) {
+    const version = state.repoVersion;
     G.markSelection(`commit:${st.sha}:${cf.path}`);
     try {
       const diff = await invoke('get_commit_file_diff', { repoPath: state.currentRepo, hash: st.sha, filePath: cf.path });
+      if (version !== state.repoVersion) return;
       await G.showDiff(diff, { kind: 'commit', hash: st.sha, path: cf.path, label: `stash@{${st.index}}` });
     } catch (err) {
       showError(err);

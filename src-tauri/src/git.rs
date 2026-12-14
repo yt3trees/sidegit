@@ -119,7 +119,7 @@ pub(crate) async fn run_git(repo_path: &str, args: &[&str]) -> Result<String, St
     run_git_inner(repo_path, args, false, true).await
 }
 
-/// ネットワークを使う操作 (push / pull / fetch) 用。認証プロンプトで止まらないようにし、
+/// push 用。認証プロンプトで止まらないようにし、
 /// 一定時間で応答がなければ git を強制終了してエラーにする (見えないプロンプト待ちで永久に終わらないのを防ぐ)
 const NETWORK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
@@ -164,7 +164,7 @@ pub(crate) async fn run_git_output(repo_path: &str, args: &[&str]) -> Result<(bo
     ))
 }
 
-async fn run_git_inner(repo_path: &str, args: &[&str], no_prompt: bool, literal_paths: bool) -> Result<String, String> {
+fn git_command(repo_path: &str, args: &[&str], no_prompt: bool, literal_paths: bool) -> Command {
     let mut cmd = Command::new("git");
     if no_prompt {
         cmd.env("GIT_TERMINAL_PROMPT", "0");
@@ -183,11 +183,19 @@ async fn run_git_inner(repo_path: &str, args: &[&str], no_prompt: bool, literal_
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let output = cmd
+    cmd
+}
+
+async fn run_git_inner(repo_path: &str, args: &[&str], no_prompt: bool, literal_paths: bool) -> Result<String, String> {
+    let output = git_command(repo_path, args, no_prompt, literal_paths)
         .output()
         .await
         .map_err(|e| format!("git コマンドの実行に失敗しました: {e}"))?;
 
+    git_result(output)
+}
+
+fn git_result(output: std::process::Output) -> Result<String, String> {
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).to_string())
     } else {
@@ -386,8 +394,86 @@ pub async fn commit_changes(repo_path: &str, message: &str, amend: bool) -> Resu
     }
 }
 
-pub async fn fetch_repo(repo_path: &str) -> Result<String, String> {
-    run_git_network(repo_path, &["fetch", "--prune"]).await
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum TransferEvent {
+    Ready { id: u32 },
+    Unavailable { reason: String },
+    Line(String),
+}
+
+pub type Progress = tauri::ipc::Channel<TransferEvent>;
+
+// Git rewrites progress lines with CR, including when stderr is piped.
+async fn read_progress(
+    mut stream: impl tokio::io::AsyncRead + Unpin,
+    mut report: impl FnMut(String),
+) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut buf = [0; 4096];
+    let mut line = Vec::new();
+    let mut errors = Vec::new();
+    loop {
+        let n = stream.read(&mut buf).await?;
+        if n == 0 {
+            if !line.is_empty() {
+                if !line.ends_with(b"\r") {
+                    report(String::from_utf8_lossy(&line).trim().to_owned());
+                }
+                errors.extend(line);
+            }
+            return Ok(errors);
+        }
+        for &byte in &buf[..n] {
+            let cr = line.ends_with(b"\r");
+            if cr && byte != b'\n' {
+                line.clear();
+            }
+            if matches!(byte, b'\r' | b'\n') && !cr && !line.is_empty() {
+                report(String::from_utf8_lossy(&line).trim().to_owned());
+            }
+            line.push(byte);
+            if byte == b'\n' {
+                errors.append(&mut line);
+            }
+        }
+    }
+}
+
+async fn run_transfer(repo_path: &str, args: &[&str], progress: Progress) -> Result<String, String> {
+    use std::process::Stdio;
+    let mut child = git_command(repo_path, args, true, true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("git コマンドの実行に失敗しました: {e}"))?;
+    #[cfg(windows)]
+    let _job = match crate::transfer_job::Job::attach(&child) {
+        Ok(job) => {
+            let _ = progress.send(TransferEvent::Ready { id: job.0 });
+            Some(job)
+        }
+        Err(err) => {
+            let _ = progress.send(TransferEvent::Unavailable { reason: err.to_string() });
+            None
+        }
+    };
+    let stderr = child.stderr.take().unwrap();
+    let reader = tokio::spawn(read_progress(stderr, move |line| {
+        let _ = progress.send(TransferEvent::Line(line));
+    }));
+    let mut output = child.wait_with_output().await.map_err(|e| e.to_string())?;
+    output.stderr = reader.await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    if output.status.code() == Some(crate::transfer_job::CANCELLED as i32) {
+        return Err("TRANSFER_CANCELLED".into());
+    }
+    git_result(output)
+}
+
+pub async fn fetch_repo(repo_path: &str, progress: Progress) -> Result<String, String> {
+    run_transfer(repo_path, &["fetch", "--prune", "--progress"], progress).await
 }
 
 pub async fn stash_push(repo_path: &str) -> Result<String, String> {
@@ -425,8 +511,8 @@ pub async fn push_repo(repo_path: &str) -> Result<String, String> {
     run_git_network(repo_path, &["push"]).await
 }
 
-pub async fn pull_repo(repo_path: &str) -> Result<String, String> {
-    run_git_network(repo_path, &["pull"]).await
+pub async fn pull_repo(repo_path: &str, progress: Progress) -> Result<String, String> {
+    run_transfer(repo_path, &["pull", "--progress"], progress).await
 }
 
 pub async fn list_branches(repo_path: &str) -> Result<Vec<BranchItem>, String> {
@@ -936,6 +1022,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn streams_git_progress_and_keeps_diagnostics() {
+        let input = "Receiving: 1%\rReceiving: 85%\rReceiving: 100%\n警告\r\nfatal: failed";
+        let mut lines = Vec::new();
+        let stderr = tauri::async_runtime::block_on(read_progress(input.as_bytes(), |line| {
+            lines.push(line);
+        })).unwrap();
+        assert_eq!(lines, ["Receiving: 1%", "Receiving: 85%", "Receiving: 100%", "警告", "fatal: failed"]);
+        assert_eq!(stderr, "Receiving: 100%\n警告\r\nfatal: failed".as_bytes());
+    }
+
+    #[test]
     fn parses_combined_diff_of_conflicted_file() {
         let raw = "diff --cc f\nindex 1,2..0\n--- a/f\n+++ b/f\n@@@ -1,1 -1,1 +1,5 @@@\n++<<<<<<< HEAD\n +c\n++=======\n+ b\n++>>>>>>> b\n";
         let d = parse_unified_diff("f".into(), raw);
@@ -950,6 +1047,39 @@ mod tests {
         let o = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
         assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8_lossy(&o.stdout).to_string()
+    }
+
+    #[test]
+    fn fetch_reports_progress_and_pull_updates_worktree() {
+        let dir = std::env::temp_dir().join(format!("sidegit_transfer_{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        sh(&dir, &["init", "-q", "origin"]);
+        let origin = dir.join("origin");
+        sh(&origin, &["config", "user.email", "t@t"]);
+        sh(&origin, &["config", "user.name", "t"]);
+        sh(&origin, &["commit", "--allow-empty", "-qm", "init"]);
+        sh(&dir, &["clone", "-q", "origin", "client"]);
+        std::fs::write(origin.join("test.txt"), "updated").unwrap();
+        sh(&origin, &["add", "test.txt"]);
+        sh(&origin, &["commit", "-qm", "update"]);
+
+        let client = dir.join("client");
+        let path = client.to_str().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let progress = Progress::new(move |msg| {
+            tx.send(msg).unwrap();
+            Ok(())
+        });
+        tauri::async_runtime::block_on(async {
+            fetch_repo(path, progress).await.unwrap();
+            assert!(rx.try_iter().any(|msg| matches!(msg,
+                tauri::ipc::InvokeResponseBody::Json(line) if line.starts_with('"')
+            )));
+            assert!(!client.join("test.txt").exists());
+            pull_repo(path, Progress::new(|_| Ok(()))).await.unwrap();
+            assert_eq!(std::fs::read_to_string(client.join("test.txt")).unwrap(), "updated");
+        });
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// "[ab].md" への操作が、ワイルドカードとして一致する "a.md" / "xy.txt" に及ばないこと

@@ -1,4 +1,6 @@
 mod git;
+#[cfg(windows)]
+mod transfer_job;
 mod ext_hunk;
 mod ext_stash;
 mod ext_branches;
@@ -653,8 +655,8 @@ async fn commit_changes(repo_path: String, message: String, amend: Option<bool>)
 }
 
 #[tauri::command]
-async fn fetch_repo(repo_path: String) -> Result<String, String> {
-    git::fetch_repo(&repo_path).await
+async fn fetch_repo(repo_path: String, progress: git::Progress) -> Result<String, String> {
+    git::fetch_repo(&repo_path, progress).await
 }
 
 #[tauri::command]
@@ -680,8 +682,16 @@ async fn push_repo(repo_path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn pull_repo(repo_path: String) -> Result<String, String> {
-    git::pull_repo(&repo_path).await
+async fn pull_repo(repo_path: String, progress: git::Progress) -> Result<String, String> {
+    git::pull_repo(&repo_path, progress).await
+}
+
+#[tauri::command]
+fn cancel_transfer(job_id: u32) -> Result<(), String> {
+    #[cfg(windows)]
+    return transfer_job::cancel(job_id).map_err(|e| e.to_string());
+    #[cfg(not(windows))]
+    Err(format!("この環境では操作 {job_id} を中止できません"))
 }
 
 #[tauri::command]
@@ -871,6 +881,7 @@ fn hide_log_window(app: AppHandle) -> Result<(), String> {
 
 /// ドック中は枠線・影・角丸を消して、透過したふくらみだけを見せる
 fn apply_dock_chrome(window: &WebviewWindow, docked: bool) {
+    let _ = window.set_resizable(!docked);
     let _ = window.set_shadow(!docked);
     #[cfg(windows)]
     {
@@ -1322,6 +1333,10 @@ fn watch_repo(
 ) -> Result<(), String> {
     let mut guard = state.watcher.lock().map_err(|e| e.to_string())?;
     *guard = None;
+    let _ = app.emit_to("diff", "diff-data", ());
+    if repo_path.is_empty() {
+        return Ok(());
+    }
 
     let throttle = Arc::new(Mutex::new(WatchThrottle {
         last: Instant::now() - Duration::from_secs(5),
@@ -1651,6 +1666,7 @@ pub fn run() {
             discard_file,
             commit_changes,
             fetch_repo,
+            cancel_transfer,
             stash_push,
             ext_stash::stash_list,
             ext_stash::stash_push_ext,

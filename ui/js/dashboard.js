@@ -75,9 +75,12 @@
   // ---- background fetch ---------------------------------------------------
   async function fetchOne(path, { notify }) {
     try {
-      await invoke('fetch_repo', { repoPath: path });
+      await window.SideGitTransfers.run(invoke, 'fetch', path);
     } catch (err) {
-      console.warn('background fetch failed:', path, err);
+      if (window.SideGitTransfers.cancelled(err)) {
+        showToast(basename(path) + ' の fetch をキャンセルしました');
+        if (path === state.currentRepo) await S.refreshAll(true);
+      } else console.warn('background fetch failed:', path, err);
       return false;
     }
     state.lastFetch.set(path, Date.now());
@@ -112,8 +115,7 @@
         const sm = dash.summaries.get(p);
         if (sm && sm.error) continue;
         if (done > 0) await wait(STAGGER_MS);
-        await fetchOne(p, { notify: true });
-        done++;
+        if (await fetchOne(p, { notify: true })) done++;
       }
     } finally {
       dash.fetching = false;
