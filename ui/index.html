@@ -1127,7 +1127,8 @@ function buildGroup(id, title, items, toolIcon, toolTitle, toolFn) {
   };
   header.addEventListener('click', toggle);
   header.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') {
+    // 子ボタンの Enter / Space はブラウザーのクリック処理に任せる。
+    if (e.target === header && (e.key === 'Enter' || e.key === ' ')) {
       e.preventDefault();
       toggle();
     }

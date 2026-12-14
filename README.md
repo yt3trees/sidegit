@@ -59,6 +59,22 @@ cargo tauri build
 
 `ui/index.html` をそのままブラウザで開くと、デモデータを使ってミニ表示・ログ展開による対象ファイル一覧・Unified/Split Diff の見た目と操作感をプレビューできます。
 
+## UI 回帰テスト
+
+Windows では Node.js 22 と Microsoft Edge を使います。プロジェクトのルートで実行してください。
+
+```powershell
+npm ci            # 初回と package-lock.json の更新時
+npm test          # 全テストを実行
+npm run test:ui   # 操作ごとの画面を確認しながら実行
+```
+
+Playwright がメイン画面 (368×760) とログ画面 (1280×800) の HTML を直接開きます。Windows 以外では事前に `npx playwright install chromium` が必要です。
+
+- メイン画面は `tests/fixture.js` で Tauri の呼び出しを記録し、テスト用の応答を返します。ログ画面は同梱のデモデータを使います。実際の Git 操作、Rust 側の処理、OS のウィンドウ制御は対象外です。
+- 不具合を再現する際は `tests/*.spec.js` に操作手順と期待する表示を追加します。処理中の切り替えは `tests/switch.spec.js` のように `app.hold` → `app.wait` → 別の画面操作 → `app.finish` で応答順を制御できます。
+- 失敗時は `test-results/` 内のスクリーンショットと `trace.zip` を確認してください。`npx playwright show-trace "trace.zip のパス"` で各操作の前後を確認できます。GitHub Actions でも失敗時にこれらを7日間保存します。
+
 ## ショートカット
 
 - Ctrl+Enter: コミット確定

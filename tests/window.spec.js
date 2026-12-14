@@ -1,0 +1,48 @@
+const { test, expect } = require('./fixture');
+
+// OS 側のウィンドウ位置は検証できないので、表示と Tauri への要求が一致するかを見る。
+test('最前面固定を解除して再起動すると設定を復元し、再度固定できる', async ({ page, app }) => {
+  const pin = page.locator('#btnPin');
+  await expect(pin).toHaveAttribute('aria-pressed', 'true');
+  await pin.click();
+  await expect(pin).toHaveAttribute('aria-pressed', 'false');
+  await page.reload();
+  await expect(page.locator('#branchName')).toHaveText('main');
+  await expect(pin).toHaveAttribute('aria-pressed', 'false');
+  await pin.click();
+  await expect(pin).toHaveAttribute('aria-pressed', 'true');
+  expect((await app.calls('set_always_on_top')).map(c => c.pinned)).toEqual([false, true]);
+});
+
+test('ドックへ収納してハンドルから戻った後もリポジトリを選べる', async ({ page, app }) => {
+  await page.locator('#btnDock').click();
+  await expect(page.locator('body')).toHaveClass(/is-docked/);
+  await page.locator('#dockHandle').click();
+  await expect(page.locator('body')).not.toHaveClass(/is-docked/);
+  await app.select('beta');
+  expect((await app.calls('set_window_docked')).map(c => c.docked)).toEqual([true, false]);
+});
+
+test('差分ボタンは開閉結果に合わせて選択表示を切り替える', async ({ page, app }) => {
+  const toggle = page.locator('#btnToggleDiff');
+  await toggle.click();
+  await expect(toggle).toHaveClass(/active/);
+  await toggle.click();
+  await expect(toggle).not.toHaveClass(/active/);
+  expect(await app.calls('toggle_diff_window')).toHaveLength(2);
+});
+
+test('パレットの検索を中断して開き直し、Enter でリポジトリを切り替える', async ({ page, app }) => {
+  const input = page.locator('#paletteInput');
+  await page.keyboard.press('Control+k');
+  await input.fill('alpha');
+  await input.press('Escape');
+  await expect(input).toBeHidden();
+  await page.keyboard.press('Control+k');
+  await expect(input).toHaveValue('');
+  await input.fill('beta');
+  await input.press('Enter');
+  await expect(input).toBeHidden();
+  await expect(page.locator('#repoName')).toHaveText('beta');
+  await expect(page.locator('#branchName')).toHaveText('dev');
+});
