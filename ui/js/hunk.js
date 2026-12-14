@@ -209,6 +209,7 @@
       if (!SG || !SG.state.currentRepo) return;
       const { state, invoke, askChoice, showToast, showError, refreshAll } = SG;
       const repo = state.currentRepo;
+      const current = SG.beginDiffRequest();
       const partial = Array.isArray(req.lines);
 
       if (req.op === 'discard') {
@@ -220,7 +221,7 @@
             { label: '変更を破棄', value: true, kind: 'danger' },
           ],
         });
-        if (!ok) return;
+        if (!ok || !current()) return;
       }
 
       try {
@@ -233,12 +234,13 @@
           lines: partial ? req.lines : null,
         });
       } catch (err) {
-        showError(err, '適用できませんでした');
+        if (current()) showError(err, '適用できませんでした');
         return;
       }
       if (repo !== state.currentRepo) return;
 
       await refreshAll(true);
+      if (!current()) return; // 別の行を選択済みなら元のハンクへ戻さない。
       const label = { stage: 'ステージしました', unstage: 'ステージを解除しました', discard: '変更を破棄しました' }[req.op];
       showToast(`${partial ? '選択行' : 'ブロック'}を${label}`);
 

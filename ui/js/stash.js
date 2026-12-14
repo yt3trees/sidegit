@@ -143,15 +143,19 @@
       const btn = form.querySelector('.stash-do');
       const message = input.value.trim();
       const includeUntracked = form.querySelector('.stash-untracked').checked;
-      await runBusy('stash', btn, async () => {
+      // 別リポジトリで開き直したフォームに古い完了通知を反映しない。
+      const { currentRepo: repo, repoVersion } = state;
+      await runBusy('stash:' + repo, btn, async () => {
         try {
-          await invoke('stash_push_ext', { repoPath: state.currentRepo, message: message || null, includeUntracked });
+          await invoke('stash_push_ext', { repoPath: repo, message: message || null, includeUntracked });
+          if (repoVersion !== state.repoVersion) return;
           formOpen = false;
           await G.refreshAll(true);
+          if (repoVersion !== state.repoVersion) return;
           await forceReload();
-          showToast('変更をスタッシュに退避しました', 'success');
+          if (repoVersion === state.repoVersion) showToast('変更をスタッシュに退避しました', 'success');
         } catch (err) {
-          showError(err, 'スタッシュできませんでした');
+          if (repoVersion === state.repoVersion) showError(err, 'スタッシュできませんでした');
         }
       });
     };
@@ -260,14 +264,14 @@
   }
 
   async function openStashFileDiff(st, cf) {
-    const version = state.repoVersion;
+    const current = G.beginDiffRequest();
     G.markSelection(`commit:${st.sha}:${cf.path}`);
     try {
       const diff = await invoke('get_commit_file_diff', { repoPath: state.currentRepo, hash: st.sha, filePath: cf.path });
-      if (version !== state.repoVersion) return;
+      if (!current()) return;
       await G.showDiff(diff, { kind: 'commit', hash: st.sha, path: cf.path, label: `stash@{${st.index}}` });
     } catch (err) {
-      showError(err);
+      if (current()) showError(err);
     }
   }
 

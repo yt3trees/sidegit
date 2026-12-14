@@ -60,38 +60,47 @@
   async function openFileHistory(path) {
     if (!path) return;
     if (isTauri && !SG.state.currentRepo) return;
-    cur = { mode: 'history', path, basePath: path, entries: [], hasMore: false };
+    const current = SG.beginDiffRequest();
+    // 取得中の結果はローカルに保持し、別の履歴や Blame のデータと混ぜない。
+    const view = { mode: 'history', path, basePath: path, entries: [], hasMore: false };
     try {
       const page = await call('get_file_history', { repoPath: SG.state.currentRepo, filePath: path, skip: 0, limit: PAGE });
-      cur.entries = page.entries;
-      cur.hasMore = page.hasMore;
+      view.entries = page.entries;
+      view.hasMore = page.hasMore;
     } catch (err) {
-      cur.error = String(err);
+      view.error = String(err);
     }
+    if (!current()) return;
+    cur = view;
     await present(true);
   }
 
   async function openBlame(path, rev, basePath) {
     if (!path) return;
     if (isTauri && !SG.state.currentRepo) return;
-    cur = { mode: 'blame', path, basePath: basePath || path, rev: rev || null, revLabel: rev ? String(rev).slice(0, 7) : null, result: null };
+    const current = SG.beginDiffRequest();
+    const view = { mode: 'blame', path, basePath: basePath || path, rev: rev || null, revLabel: rev ? String(rev).slice(0, 7) : null, result: null };
     try {
-      cur.result = await call('get_file_blame', { repoPath: SG.state.currentRepo, filePath: path, rev: rev || null });
+      view.result = await call('get_file_blame', { repoPath: SG.state.currentRepo, filePath: path, rev: rev || null });
     } catch (err) {
-      cur.error = String(err);
+      view.error = String(err);
     }
+    if (!current()) return;
+    cur = view;
     await present(true);
   }
 
   async function loadMore() {
     if (!cur || cur.mode !== 'history' || !cur.hasMore) return;
     const target = cur;
+    const current = SG.beginDiffRequest();
     try {
       const page = await call('get_file_history', { repoPath: SG.state.currentRepo, filePath: target.path, skip: target.entries.length, limit: PAGE });
+      if (!current()) return;
       target.entries = target.entries.concat(page.entries);
       target.hasMore = page.hasMore;
     } catch (err) {
-      SG.showError(err);
+      if (current()) SG.showError(err);
       return;
     }
     if (cur === target) await present(false);
@@ -99,19 +108,27 @@
 
   async function openCommit(req) {
     if (!cur) return;
+    const current = SG.beginDiffRequest();
     try {
       const diff = await call('get_file_commit_diff', { repoPath: SG.state.currentRepo, hash: req.hash, filePath: req.path, oldPath: req.oldPath || null });
+      if (!current()) return;
       await SG.showDiff(diff, { kind: 'commit', hash: req.hash, path: req.path, label: req.hash.slice(0, 7), back: cur.mode === 'blame' ? 'Blame に戻る' : '履歴に戻る' });
     } catch (err) {
-      SG.showError(err);
+      if (current()) SG.showError(err);
     }
   }
 
   async function onRequest(req) {
+    if (!SG.state.selectedDiffKey?.startsWith('view:')) return;
     switch (req.action) {
       case 'hist-more': return loadMore();
       case 'hist-open': return openCommit(req);
-      case 'hist-back': if (cur) await present(false); return undefined;
+      case 'hist-back':
+        if (cur) {
+          SG.beginDiffRequest();
+          await present(false);
+        }
+        return undefined;
       case 'hist-switch': {
         if (!cur) return undefined;
         const base = cur.basePath || cur.path;

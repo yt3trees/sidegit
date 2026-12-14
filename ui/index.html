@@ -1287,16 +1287,18 @@ async function handleCommit() {
     return;
   }
   const input = $('commitMessage');
-  const message = input.value.trim();
+  const submitted = input.value;
+  const message = submitted.trim();
   const amend = state.amendMode;
 
   const repo = state.currentRepo;
   await runBusy('commit', $('btnCommit'), async () => {
     try {
       await invoke('commit_changes', { repoPath: repo, message, amend });
-      drafts.delete(repo);
+      // Git の完了を待つ間に入力・保存された次の下書きは残す。
+      if (drafts.get(repo) === submitted) drafts.delete(repo);
       if (repo !== state.currentRepo) return;
-      input.value = '';
+      if (input.value === submitted) input.value = '';
       state.amendMode = false;
       state.commitFilesCache.clear();
       state.commitDetailCache.clear();
@@ -1309,21 +1311,19 @@ async function handleCommit() {
 }
 
 // --- Stage / unstage / discard ---------------------------------------------
-async function stageFile(f) {
-  try {
-    await invoke('stage_file', { repoPath: state.currentRepo, filePath: f.path });
-    await refreshAll(true);
-  } catch (err) {
-    showError(err);
-  }
-}
+const stageFile = f => changeStage(f, 'stage_file');
+const unstageFile = f => changeStage(f, 'unstage_file');
 
-async function unstageFile(f) {
+async function changeStage(f, command) {
+  const version = state.repoVersion;
   try {
-    await invoke('unstage_file', { repoPath: state.currentRepo, filePath: f.path });
+    await invoke(command, { repoPath: state.currentRepo, filePath: f.path });
+    if (version !== state.repoVersion) return false;
     await refreshAll(true);
+    return version === state.repoVersion;
   } catch (err) {
-    showError(err);
+    if (version === state.repoVersion) showError(err);
+    return false;
   }
 }
 
@@ -1348,6 +1348,7 @@ async function unstageAll() {
 }
 
 async function discardFile(f) {
+  const version = state.repoVersion;
   const untracked = f.workStatus === 'U';
   const ok = await askChoice({
     title: untracked ? `「${f.name}」を削除しますか?` : `「${f.name}」の変更を破棄しますか?`,
@@ -1359,15 +1360,18 @@ async function discardFile(f) {
       { label: untracked ? 'ファイルを削除' : '変更を破棄', value: true, kind: 'danger' },
     ],
   });
-  if (!ok) return false;
+  // 確認中のドラッグ＆ドロップなどで別リポジトリに移った場合は破棄しない。
+  if (!ok || version !== state.repoVersion) return false;
   try {
     await invoke('discard_file', { repoPath: state.currentRepo, filePath: f.path, isUntracked: untracked });
+    if (version !== state.repoVersion) return false;
     if (state.selectedDiffKey === `work:u:${f.path}`) state.selectedDiffKey = null;
     await refreshAll(true);
+    if (version !== state.repoVersion) return false;
     showToast(untracked ? `${f.name} を削除しました` : `${f.name} の変更を破棄しました`);
     return true;
   } catch (err) {
-    showError(err, '破棄できませんでした');
+    if (version === state.repoVersion) showError(err, '破棄できませんでした');
     return false;
   }
 }
@@ -1495,6 +1499,8 @@ function renderGraph() {
     else if (state.logState === 'error') msg = `履歴の取得に失敗しました: ${escapeHtml(state.logError)}`;
     else msg = 'コミット履歴がありません';
     container.innerHTML = `<div class="empty-note">${msg}</div>`;
+    // 0 件や通信失敗でも検索中の表示を件数・エラーに切り替える。
+    window.SideGit?.searchHook?.afterRender(container);
     return;
   }
 
@@ -1682,8 +1688,8 @@ async function navigateDiff(dir) {
 }
 
 async function showDiff(diff, context) {
-  state.currentDiff = diff;
-  const payload = { ...diff, context, nav: navInfo() };
+  const payload = { ...diff, context, nav: navInfo(), diffId: diffRequestId };
+  state.currentDiff = payload;
   state.isExpanded = true;
   $('btnToggleDiff').classList.add('active');
   if (isTauri) {
@@ -1697,6 +1703,7 @@ async function showDiff(diff, context) {
 }
 
 async function setExpanded(expanded) {
+  if (!expanded) ++diffRequestId;
   if (state.isDocked && expanded) await setDocked(false);
   state.isExpanded = expanded;
   $('btnToggleDiff').classList.toggle('active', expanded);
@@ -1716,6 +1723,15 @@ async function setExpanded(expanded) {
   }
 }
 
+// 作業ツリー・コミット・スタッシュ・履歴は同じ差分ウィンドウを共有する。
+// 同じファイルを選び直した場合も、最後の要求だけが画面やエラーを更新できる。
+let diffRequestId = 0;
+function beginDiffRequest() {
+  const id = ++diffRequestId;
+  const version = state.repoVersion;
+  return () => id === diffRequestId && version === state.repoVersion;
+}
+
 function markSelection(key) {
   state.selectedDiffKey = key;
   document.querySelectorAll('.nav-row.active').forEach((el) => el.classList.remove('active'));
@@ -1726,7 +1742,7 @@ function markSelection(key) {
 }
 
 async function openWorkingDiff(file, group) {
-  const version = state.repoVersion;
+  const current = beginDiffRequest();
   markSelection(`work:${group}:${file.path}`);
   const untracked = group === 'u' && file.workStatus === 'U';
   try {
@@ -1736,16 +1752,16 @@ async function openWorkingDiff(file, group) {
       staged: group === 's',
       isUntracked: untracked,
     });
-    if (version !== state.repoVersion) return;
+    if (!current()) return;
     const conflicted = group === 'u' && file.workStatus === '!';
     await showDiff(diff, { kind: 'work', group, path: file.path, untracked, conflicted, label: group === 's' ? 'ステージ済み' : (conflicted ? '競合' : (untracked ? '未追跡' : '未ステージ')) });
   } catch (err) {
-    showError(err);
+    if (current()) showError(err);
   }
 }
 
 async function openCommitFileDiff(commit, file) {
-  const version = state.repoVersion;
+  const current = beginDiffRequest();
   markSelection(`commit:${commit.hash}:${file.path}`);
   try {
     const diff = await invoke('get_commit_file_diff', {
@@ -1753,10 +1769,10 @@ async function openCommitFileDiff(commit, file) {
       hash: commit.hash,
       filePath: file.path,
     });
-    if (version !== state.repoVersion) return;
+    if (!current()) return;
     await showDiff(diff, { kind: 'commit', hash: commit.hash, path: file.path, label: commit.shortHash });
   } catch (err) {
-    showError(err);
+    if (current()) showError(err);
   }
 }
 
@@ -1765,6 +1781,14 @@ async function handleDiffRequest(req) {
   if (/^(hist|blame)-/.test(req.action)) { if (window.SideGit.historyRequest) await window.SideGit.historyRequest(req); return; }
   const key = state.selectedDiffKey || '';
   const path = key.startsWith('work:') ? key.slice(7) : null;
+  // 選択行が先に変わっても別窓には直前の差分が残る。古いボタンで別ファイルを変更しない。
+  if (['stage', 'unstage', 'discard', 'hunk-apply'].includes(req.action)) {
+    const shown = state.currentDiff;
+    const ctx = shown?.context;
+    if (ctx?.kind !== 'work' || req.diffId !== shown.diffId ||
+        key !== `work:${ctx.group}:${ctx.path}`) return;
+    if (req.action === 'hunk-apply' && (req.path !== ctx.path || req.group !== ctx.group)) return;
+  }
   const findChange = () => (state.status ? state.status.changes.find((c) => c.path === path) : null);
 
   switch (req.action) {
@@ -1784,9 +1808,15 @@ async function handleDiffRequest(req) {
     case 'unstage': {
       const f = findChange();
       if (!f) break;
-      await (req.action === 'stage' ? stageFile(f) : unstageFile(f));
+      // 操作失敗時や、処理中に別の差分を開いた場合は自動で選択を移さない。
+      const current = beginDiffRequest();
+      const ok = await (req.action === 'stage' ? stageFile(f) : unstageFile(f));
+      if (!ok || !current()) break;
       const moved = state.status && state.status.changes.find((c) => c.path === path);
-      if (moved) await openWorkingDiff(moved, req.action === 'stage' ? 's' : 'u');
+      const staged = req.action === 'stage';
+      if (moved && (staged ? moved.indexStatus : moved.workStatus) !== '.') {
+        await openWorkingDiff(moved, staged ? 's' : 'u');
+      }
       break;
     }
     case 'discard': {
@@ -1794,8 +1824,9 @@ async function handleDiffRequest(req) {
       if (!f || f.workStatus === '!') break;
       const items = navItems();
       const idx = items.findIndex((i) => i.key === key);
+      const current = beginDiffRequest();
       const ok = await discardFile(f);
-      if (!ok) break;
+      if (!ok || !current()) break;
       const rest = navItems();
       if (rest.length === 0) {
         await setExpanded(false);
@@ -2650,6 +2681,7 @@ function bindEvents() {
     if (isTauri) {
       try {
         const opened = await invoke('toggle_diff_window', { side: sideArg() });
+        if (!opened) ++diffRequestId;
         state.isExpanded = Boolean(opened);
         $('btnToggleDiff').classList.toggle('active', state.isExpanded);
       } catch (e) {
@@ -2782,6 +2814,7 @@ function bindEvents() {
   if (isTauri) {
     listen('repo-changed', () => refreshAll(true));
     listen('diff-closed', () => {
+      ++diffRequestId;
       state.isExpanded = false;
       $('btnToggleDiff').classList.remove('active');
     });
@@ -2847,7 +2880,7 @@ window.SideGit = Object.assign(window.SideGit || {}, {
   showToast, showError, askChoice, copyText, runBusy, setBusy, basename, relTime,
   refreshAll, renderAll, selectRepo, enterAmendMode, toggleCommitFiles,
   handleCheckoutBranch, handleCreateBranch, closeBranchPopover, renderGraph, showDiff,
-  markSelection, hasRepo, updateCommitState, undoLastCommit, openWorkingDiff, setExpanded,
+  markSelection, beginDiffRequest, hasRepo, updateCommitState, undoLastCommit, openWorkingDiff, setExpanded,
   openLogWindow,
 });
 

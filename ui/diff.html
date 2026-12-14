@@ -93,6 +93,10 @@
   };
 
   function sendRequest(payload) {
+    // メイン画面が別の差分へ移った後に届いた操作を識別する。
+    if (currentDiff && ['stage', 'unstage', 'discard', 'hunk-apply'].includes(payload.action)) {
+      payload.diffId = currentDiff.diffId;
+    }
     if (isTauri) {
       invoke('diff_request', { payload });
     } else if (window.parent && window.parent !== window) {

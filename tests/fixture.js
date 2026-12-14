@@ -11,7 +11,9 @@ const test = base.extend({
   },
   app: async ({ page }, use) => {
     await page.addInitScript(() => {
-      localStorage.setItem('sidegit.repos.v1', JSON.stringify(['/alpha', '/beta']));
+      if (!localStorage.getItem('sidegit.repos.v1')) {
+        localStorage.setItem('sidegit.repos.v1', JSON.stringify(['/alpha', '/beta']));
+      }
       if (!localStorage.getItem('sidegit.settings.v1')) {
         localStorage.setItem('sidegit.settings.v1', JSON.stringify({ autoFetch: false }));
       }
@@ -28,7 +30,25 @@ const test = base.extend({
       }
       // 待ち時間に頼らず、任意の操作を保留し、別のボタンを押した後で完了させる。
       let diffOpen = false;
-      window.git = { calls, statuses, pending, hold: null, unknown: [] };
+      const stashes = { '/alpha': [], '/beta': [] };
+      const listeners = new Map();
+      // ウィンドウ間通知も本番と同じ登録先へ届ける。UI の関数は直接呼び出さない。
+      const event = {
+        async listen(name, callback) {
+          if (!listeners.has(name)) listeners.set(name, new Set());
+          const handlers = listeners.get(name);
+          handlers.add(callback);
+          return () => handlers.delete(callback);
+        },
+      };
+      window.git = {
+        calls, statuses, pending, hold: null, unknown: [], stashes,
+        search: {}, files: [],
+        emit(name, payload) {
+          if (!listeners.has(name)) throw new Error('未登録のイベント: ' + name);
+          return Promise.all([...listeners.get(name)].map(callback => callback({ payload })));
+        },
+      };
       async function invoke(cmd, args = {}) {
         const { repoPath, progress, ...rest } = args;
         calls.push({ cmd, repoPath, ...rest });
@@ -47,9 +67,20 @@ const test = base.extend({
             timestamp: 1700000000, refs: [{ label: status.branch, kind: 'head' }],
             parents: [], lane: 0, parentLanes: [], activeLanes: [0],
           }];
-          case 'get_commit_files':
-          case 'get_repos_summary':
-          case 'stash_list': return [];
+          case 'get_commit_files': return structuredClone(git.files);
+          case 'get_repos_summary': return [];
+          case 'search_commits': return git.search[args.text] || { hits: [], hasMore: false };
+          case 'get_file_history': return { entries: [], hasMore: false };
+          case 'get_file_blame': return { lines: [] };
+          case 'stash_list': return structuredClone(stashes[repoPath]);
+          case 'stash_push_ext':
+            stashes[repoPath].unshift({ index: 0, sha: 'new', message: args.message, branch: status.branch });
+            break;
+          case 'stash_pop':
+          case 'stash_drop':
+            stashes[repoPath] = stashes[repoPath].filter(st => st.sha !== args.sha);
+            break;
+          case 'stash_apply': break;
           case 'ext_list_branches':
             return ['main', 'dev'].map(name => ({ name, isCurrent: name === status.branch, isRemote: false }));
           case 'checkout_branch': status.branch = args.branchName; break;
@@ -68,8 +99,10 @@ const test = base.extend({
           case 'discard_file': status.changes = status.changes.filter(f => f.path !== args.filePath); break;
           case 'commit_changes': status.changes = status.changes.filter(f => f.indexStatus === '.'); break;
           case 'get_commit_detail': return { subject: '前の件名', body: '本文' };
+          case 'get_commit_file_diff':
           case 'get_working_diff': return { title: args.filePath, hunks: [] };
           case 'get_autostart': return false;
+          case 'pick_repo_folder': return git.folder || null;
           case 'get_dock_state': return { docked: false };
           case 'set_window_docked': return args.edge || 'right';
           case 'toggle_diff_window': diffOpen = !diffOpen; return diffOpen;
@@ -77,6 +110,9 @@ const test = base.extend({
           case 'hide_diff_window': diffOpen = false; break;
           // これらは返り値を使わない。呼び出し先や回数を各テストで検証する。
           case 'ui_ready':
+          case 'open_in_explorer':
+          case 'hunk_apply':
+          case 'ext_push_branch':
           case 'watch_repo':
           case 'set_tray_summary':
           case 'set_always_on_top':
@@ -88,12 +124,19 @@ const test = base.extend({
           default: window.git.unknown.push(cmd);
         }
       }
-      window.__TAURI__ = { core: { invoke, Channel: class {} } };
+      window.__TAURI__ = { core: { invoke, Channel: class {} }, event };
     });
     await page.goto('index.html');
     await expect(page.locator('#branchName')).toHaveText('main');
     await use({
       calls: cmd => page.evaluate(cmd => git.calls.filter(c => c.cmd === cmd), cmd),
+      emit: (name, payload) => page.evaluate(([name, payload]) => {
+        if (name === 'diff-request') {
+          const shown = git.calls.findLast(call => call.cmd === 'show_diff_window' && call.diff);
+          payload = { diffId: shown?.diff.diffId, ...payload };
+        }
+        return git.emit(name, payload);
+      }, [name, payload]),
       hold: cmd => page.evaluate(cmd => { git.hold = cmd; }, cmd),
       wait: cmd => page.waitForFunction(cmd => !!git.pending[cmd], cmd),
       finish: (cmd, error) => page.evaluate(([cmd, error]) => {
