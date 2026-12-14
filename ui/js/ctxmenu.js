@@ -11,6 +11,7 @@
   // Reusable text prompt dialog: promptText({title, message, placeholder, value}) -> string | null
   // -------------------------------------------------------------------------
   function promptText({ title = '', message = '', placeholder = '', value = '', allowEmpty = false } = {}) {
+    SG.cancelPrompt?.();
     return new Promise((resolve) => {
       const back = document.createElement('div');
       back.className = 'modal-backdrop open ctxmenu-prompt';
@@ -37,10 +38,12 @@
       const finish = (v) => {
         if (done) return;
         done = true;
+        SG.cancelPrompt = null;
         document.removeEventListener('keydown', onKey, true);
         back.remove();
         resolve(v);
       };
+      SG.cancelPrompt = () => finish(null);
       const submit = () => {
         const v = input.value.trim();
         if (v || allowEmpty) finish(v);
@@ -180,6 +183,7 @@
   }
 
   async function pickOrRevert(c, cmd, kind, label) {
+    const version = state.repoVersion;
     const ok = await askChoice({
       title: `${label}しますか?`,
       message: `${c.shortHash}  ${c.subject}\n\n現在のブランチに対して実行します。`,
@@ -188,9 +192,12 @@
     if (!ok) return;
     try {
       await invoke(cmd, { repoPath: state.currentRepo, hash: c.hash });
+      if (version !== state.repoVersion) return;
       await refreshAll(true);
+      if (version !== state.repoVersion) return;
       showToast(`${label}しました: ${c.shortHash}`, 'success');
     } catch (err) {
+      if (version !== state.repoVersion) return;
       const text = String(err && err.message ? err.message : err);
       if (text.startsWith('CONFLICT:')) await conflictDialog(kind, label, text);
       else { showError(err, `${label}できませんでした`); await refreshAll(true); }
@@ -236,6 +243,8 @@
     const name = await promptText({ title: 'タグを作成', message: `${c.shortHash}  ${c.subject}`, placeholder: 'タグ名' });
     if (!name) return;
     const msg = await promptText({ title: 'タグのメッセージ (任意)', message: '入力すると注釈付きタグになります。空のまま OK で軽量タグを作成します。', placeholder: 'メッセージ', allowEmpty: true });
+    // 空文字は軽量タグの確定、null はダイアログのキャンセル。
+    if (msg === null) return;
     await mutate(
       () => invoke('ctx_create_tag', { repoPath: state.currentRepo, name, hash: c.hash, message: msg || null }),
       `タグ ${name} を作成しました`,

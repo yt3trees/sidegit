@@ -57,7 +57,9 @@
     cmpError: '',
     diffKey: null,
     diffMode: loadSettings().diffMode === 'split' ? 'split' : 'unified',
-    busy: false,
+    // リポジトリを往復しても元の Git 操作が終わるまで二重実行を防ぐ。
+    operations: new Map(),
+    get busy() { return this.operations.has(this.repo); },
     dirty: false,
     // Tauri ではウィンドウを起動時に隠したまま作るため、初めて開かれるまで何も読み込まない
     shown: !isTauri,
@@ -69,6 +71,8 @@
   let cmpSeq = 0;
   let detailSeq = 0;
   let diffSeq = 0;
+  let repoVersion = 0;
+  let cancelDialog = null;
 
   // ------------------------------------------------------------------ ユーティリティ
   const short = (h) => (h ? h.slice(0, 7) : '');
@@ -119,6 +123,7 @@
   // ------------------------------------------------------------------ ダイアログ
   function dialog({ title, message = '', code = '', input = null, buttons }) {
     closeMenu();
+    cancelDialog?.();
     return new Promise((resolve) => {
       const ov = document.createElement('div');
       ov.className = 'lv-overlay';
@@ -132,6 +137,7 @@
       document.body.appendChild(ov);
       const field = ov.querySelector('input');
       const finish = (b) => {
+        cancelDialog = null;
         ov.remove();
         document.removeEventListener('keydown', onKey, true);
         if (!b) return resolve(input ? null : undefined);
@@ -139,10 +145,12 @@
         resolve(b.value);
       };
       const cancel = buttons.find((b) => b.cancel) || null;
+      cancelDialog = () => finish(cancel);
       const primary = buttons.find((b) => b.primary) || null;
       function onKey(e) {
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(cancel); }
-        else if (e.key === 'Enter' && primary && (field ? document.activeElement === field : true) && !e.isComposing) {
+        // ボタン上の Enter はブラウザーに任せ、選択中のボタンを確定する。
+        else if (e.key === 'Enter' && primary && field && document.activeElement === field && !e.isComposing) {
           e.preventDefault(); e.stopPropagation(); finish(primary);
         }
       }
@@ -152,7 +160,8 @@
         const i = e.target.closest('[data-i]')?.dataset.i;
         if (i != null) finish(buttons[i]);
       });
-      (field || ov.querySelector('.lv-primary') || ov.querySelector('button')).focus();
+      const safeDefault = primary?.danger && cancel ? ov.querySelector(`[data-i="${buttons.indexOf(cancel)}"]`) : null;
+      (field || safeDefault || ov.querySelector('.lv-primary') || ov.querySelector('button')).focus();
       if (field) field.select();
     });
   }
@@ -284,6 +293,7 @@
     if (e.target.id === 'lvPickedCompare') {
       const [a, b] = state.picked;
       state.picked = [];
+      renderSide();
       // 現在のブランチを含むならそれをマージ先にする
       if (b === state.headBranch) openCompare(b, a);
       else openCompare(a, b);
@@ -433,6 +443,8 @@
       return;
     }
     if (state.logState === 'error') {
+      ++detailSeq;
+      $('lvDetail').replaceChildren();
       rowsEl.innerHTML = `<div class="lv-state error">履歴を読み込めませんでした\n${esc(state.logError)}</div>`;
       return;
     }
@@ -539,6 +551,8 @@
   }
 
   async function renderDetail() {
+    // キャッシュ済みの行や作業ツリーを選んだ場合も、前の行の応答を無効にする。
+    const seq = ++detailSeq;
     const el = $('lvDetail');
     const hash = state.selected;
     if (!hash) { el.innerHTML = ''; return; }
@@ -577,7 +591,6 @@
       return;
     }
     el.innerHTML = `<div class="lv-meta">${meta(null)}</div><div class="lv-files"><h4>変更ファイル</h4><div class="lv-empty">読み込み中…</div></div>`;
-    const seq = ++detailSeq;
     try {
       const [detail, files] = await Promise.all([
         invoke('get_commit_detail', { repoPath: state.repo, hash }),
@@ -629,6 +642,7 @@
   // ------------------------------------------------------------------ Diff (右から重ねる)
   async function openDiff(key, loader) {
     state.diffKey = key;
+    state.diff = null;
     const seq = ++diffSeq;
     $('lvDiff').hidden = false;
     $('lvDiffTitle').textContent = '読み込み中…';
@@ -659,6 +673,7 @@
     $('lvDiffBody').scrollTop = 0;
   }
   function closeDiff() {
+    ++diffSeq;
     $('lvDiff').hidden = true;
     state.diffKey = null;
     state.diff = null;
@@ -683,13 +698,14 @@
 
   async function loadCompare() {
     const { base, compare } = state;
+    const seq = ++cmpSeq;
+    // 比較元・先が変わった直後に、古い結果でマージを実行できないようにする。
+    state.cmp = null;
     if (!base || !compare || base === compare) {
-      state.cmp = null;
       state.cmpState = 'idle';
       renderCompare();
       return;
     }
-    const seq = ++cmpSeq;
     state.cmpState = 'loading';
     renderCompare();
     try {
@@ -807,10 +823,12 @@
     else if (e.target.id === 'lvCmp') state.compare = e.target.value;
     else if (e.target.id === 'lvMethod') { state.method = e.target.value; saveView({ method: state.method }); renderCompare(); return; }
     else return;
+    closeDiff();
     loadCompare();
   });
   $('lvCompare').addEventListener('click', (e) => {
     if (e.target.closest('#lvSwap')) {
+      closeDiff();
       [state.base, state.compare] = [state.compare, state.base];
       loadCompare();
       return;
@@ -837,6 +855,7 @@
 
   async function mergeFromCompare() {
     const { base, compare, method, cmp } = state;
+    const version = repoVersion;
     if (!cmp) return;
     // マージメッセージを "Merge branch 'feat'" にするため、ブランチは短い名前のまま渡す (コミットはハッシュ)
     const target = compare;
@@ -856,24 +875,29 @@
       okMsg: `${displayOf(compare)} を ${base} にマージしました`,
       conflictKind: 'merge',
     });
-    if (done) {
+    if (done && version === repoVersion) {
       setMode('history');
-      await loadAll();
+      // runOp が履歴を更新済みなので、ここでは HEAD だけ選択する。
       selectCommit(state.head, true);
     }
   }
 
   // ------------------------------------------------------------------ 操作の実行
   // 成功したら true。競合したら中止するかどうかを尋ねる
-  async function runOp(fn, { busyMsg = '', okMsg = '', conflictKind = null, errPrefix = '失敗しました' } = {}) {
+  async function runOp(fn, { busyMsg = '', okMsg = '', conflictKind = null, errPrefix = '失敗しました', fetch = false } = {}) {
     if (state.busy) { toast('ほかの操作を実行中です'); return false; }
-    state.busy = true;
+    const version = repoVersion;
+    const repo = state.repo;
+    state.operations.set(repo, fetch ? 'fetch' : 'git');
+    renderFetchButton();
     if (busyMsg) toast(busyMsg);
     try {
       await fn();
+      if (version !== repoVersion) return false;
       if (okMsg) toast(okMsg);
       return true;
     } catch (e) {
+      if (version !== repoVersion) return false;
       const raw = String(e && e.message ? e.message : e);
       if (window.SideGitTransfers.cancelled(e)) {
         toast('転送をキャンセルしました');
@@ -886,12 +910,16 @@
       }
       return false;
     } finally {
-      state.busy = false;
-      await loadAll();
+      state.operations.delete(repo);
+      if (repo === state.repo) {
+        renderFetchButton();
+        await loadAll();
+      }
     }
   }
 
   async function handleConflict(kind, files) {
+    const version = repoVersion;
     document.querySelector('.lv-toast')?.remove();
     const label = OP_LABEL[kind] || kind;
     const choice = await dialog({
@@ -905,9 +933,9 @@
       if (kind === 'merge') await invoke('lv_merge_abort', { repoPath: state.repo });
       else if (kind === 'rebase') await invoke('lv_rebase_abort', { repoPath: state.repo });
       else await invoke('ctx_abort_op', { repoPath: state.repo, kind });
-      toast(`${label}を中止しました`);
+      if (version === repoVersion) toast(`${label}を中止しました`);
     } catch (e) {
-      toast(`中止できませんでした\n${errText(e)}`, 'error');
+      if (version === repoVersion) toast(`中止できませんでした\n${errText(e)}`, 'error');
     }
   }
 
@@ -941,6 +969,7 @@
   }
 
   async function deleteBranch(r) {
+    const version = repoVersion;
     if (r.kind === 'remote') {
       const ok = await confirmDlg('リモートブランチを削除', `リモート上の ${r.name} を削除します。ほかの人にも影響します。`, '削除', { danger: true, code: `git push ${r.name.replace('/', ' --delete ')}` });
       if (ok) await runOp(() => invoke('ext_delete_remote_branch', { repoPath: state.repo, name: r.name }), { busyMsg: '削除しています…', okMsg: `${r.name} を削除しました`, errPrefix: '削除できませんでした' });
@@ -951,6 +980,7 @@
     try {
       await runOp(() => invoke('ext_delete_branch', { repoPath: state.repo, name: r.name, force: false }), { okMsg: `${r.name} を削除しました`, errPrefix: '削除できませんでした' });
     } catch (e) {
+      if (version !== repoVersion) return;
       const force = await confirmDlg('未マージのブランチです', `${r.name} にはどこにもマージされていないコミットがあります。削除するとそのコミットを辿れなくなります。強制的に削除しますか?`, '強制削除', { danger: true });
       if (force) await runOp(() => invoke('ext_delete_branch', { repoPath: state.repo, name: r.name, force: true }), { okMsg: `${r.name} を削除しました`, errPrefix: '削除できませんでした' });
     }
@@ -1092,7 +1122,13 @@
     }
   }
 
+  function renderFetchButton() {
+    $('lvFetch').classList.toggle('busy', state.operations.get(state.repo) === 'fetch');
+    $('lvFetch').disabled = !state.repo || state.busy;
+  }
+
   function renderHeader() {
+    renderFetchButton();
     $('lvRepoName').textContent = state.repo ? state.repoName || basename(state.repo) : 'リポジトリ未選択';
     $('lvRepoName').title = state.repo;
     $('lvHeadName').textContent = state.headBranch ? `· ${state.headBranch}` : state.head ? `· 分離した HEAD (${short(state.head)})` : '';
@@ -1108,12 +1144,17 @@
 
   function setRepo(repo) {
     if (repo === state.repo) return false;
+    // メイン画面からのリポジトリ変更は、ログ画面の確認中にも届く。
+    ++repoVersion;
+    closeMenu();
+    cancelDialog?.();
+    clearTimeout(changeTimer);
+    document.querySelector('.lv-toast')?.remove();
     state.repo = repo || '';
     window.SideGitTransfers.select(state.repo);
     ++loadSeq;
     ++detailSeq;
     ++cmpSeq;
-    ++diffSeq;
     state.repoName = state.head = state.logError = state.cmpError = '';
     state.headBranch = null;
     state.changes = [];
@@ -1146,10 +1187,7 @@
   $('lvAuthor').addEventListener('change', (e) => { state.author = e.target.value; applyFilter(); });
   $('lvReload').addEventListener('click', () => loadAll());
   $('lvFetch').addEventListener('click', async () => {
-    const btn = $('lvFetch');
-    btn.classList.add('busy');
-    await runOp(() => window.SideGitTransfers.run(invoke, 'fetch', state.repo), { okMsg: 'Fetch しました', errPrefix: 'Fetch できませんでした' });
-    btn.classList.remove('busy');
+    await runOp(() => window.SideGitTransfers.run(invoke, 'fetch', state.repo), { fetch: true, okMsg: 'Fetch しました', errPrefix: 'Fetch できませんでした' });
   });
 
   document.addEventListener('keydown', (e) => {
@@ -1215,10 +1253,13 @@
       listen('log-open', async (ev) => {
         const p = ev.payload || {};
         state.shown = true;
-        if ((p.repoPath && setRepo(p.repoPath)) || state.dirty || !state.commits.length) {
+        const changed = p.repoPath && setRepo(p.repoPath);
+        const version = repoVersion;
+        if (changed || state.dirty || !state.commits.length) {
           state.dirty = false;
           await loadAll();
         }
+        if (version !== repoVersion) return;
         if (p.compare && p.compare !== state.headBranch) openCompare(state.headBranch, p.compare);
       });
       setRepo(settings.lastRepo || '');

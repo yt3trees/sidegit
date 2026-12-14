@@ -785,6 +785,10 @@ const drafts = new Map();
 async function selectRepo(path) {
   const version = ++state.repoVersion;
   ++refreshSeq;
+  // OS のドロップ通知は確認画面を開いていても届く。選択前の操作は引き継がない。
+  if (isModalOpen()) closeModal(null);
+  window.SideGitContextMenu?.close();
+  window.SideGit?.cancelPrompt?.();
   if (state.currentRepo) drafts.set(state.currentRepo, $('commitMessage').value);
   state.currentRepo = path;
   $('commitMessage').value = drafts.get(path) || '';
@@ -1242,8 +1246,10 @@ async function enterAmendMode() {
 async function undoLastCommit() {
   if (!hasRepo()) return;
   const repo = state.currentRepo;
+  const version = state.repoVersion;
   try {
     const info = await invoke('undo_commit_info', { repoPath: repo });
+    if (version !== state.repoVersion) return;
     if (!info.hasParent) {
       showToast('最初のコミットは取り消せません (親コミットがありません)', 'error');
       return;
@@ -1257,19 +1263,21 @@ async function undoLastCommit() {
           { label: '取り消す', value: 'undo', kind: 'danger' },
         ],
       });
-      if (choice !== 'undo') return;
+      if (choice !== 'undo' || version !== state.repoVersion) return;
     }
     const message = await invoke('undo_last_commit', { repoPath: repo });
+    if (version !== state.repoVersion) return;
     const input = $('commitMessage');
     if (!input.value.trim() && message) input.value = message;
     state.amendMode = false;
     state.commitFilesCache.clear();
     state.commitDetailCache.clear();
     await refreshAll(true);
+    if (version !== state.repoVersion) return;
     showToast('直前のコミットを取り消しました (変更はステージされています)', 'success');
     input.focus();
   } catch (err) {
-    showError(err, 'コミットを取り消せませんでした');
+    if (version === state.repoVersion) showError(err, 'コミットを取り消せませんでした');
   }
 }
 

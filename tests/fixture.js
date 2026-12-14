@@ -43,7 +43,8 @@ const test = base.extend({
       };
       window.git = {
         calls, statuses, pending, hold: null, unknown: [], stashes,
-        search: {}, files: [],
+        search: {}, files: [], remotes: [],
+        undo: { hasParent: true, onUpstream: false },
         emit(name, payload) {
           if (!listeners.has(name)) throw new Error('未登録のイベント: ' + name);
           return Promise.all([...listeners.get(name)].map(callback => callback({ payload })));
@@ -65,13 +66,22 @@ const test = base.extend({
           case 'get_commit_log': return [{
             hash: 'ab12345678', shortHash: 'ab12345', subject: '前の件名', author: 'dev',
             timestamp: 1700000000, refs: [{ label: status.branch, kind: 'head' }],
-            parents: [], lane: 0, parentLanes: [], activeLanes: [0],
+            parents: git.undo.hasParent ? ['ab00000000'] : [], lane: 0, parentLanes: [], activeLanes: [0],
           }];
           case 'get_commit_files': return structuredClone(git.files);
-          case 'get_repos_summary': return [];
+          case 'get_repos_summary': return args.repoPaths.map(path => ({
+            path, ...statuses[path], changes: statuses[path].changes.length,
+          }));
+          case 'undo_commit_info': return structuredClone(git.undo);
+          case 'undo_last_commit': return '復元した件名\n\n本文';
+          case 'ctx_add_to_gitignore': return true;
           case 'search_commits': return git.search[args.text] || { hits: [], hasMore: false };
-          case 'get_file_history': return { entries: [], hasMore: false };
-          case 'get_file_blame': return { lines: [] };
+          case 'get_file_history': {
+            const entries = git.history || [];
+            const end = args.skip + args.limit;
+            return { entries: entries.slice(args.skip, end), hasMore: entries.length > end };
+          }
+          case 'get_file_blame': return git.blame || { lines: [] };
           case 'stash_list': return structuredClone(stashes[repoPath]);
           case 'stash_push_ext':
             stashes[repoPath].unshift({ index: 0, sha: 'new', message: args.message, branch: status.branch });
@@ -82,7 +92,8 @@ const test = base.extend({
             break;
           case 'stash_apply': break;
           case 'ext_list_branches':
-            return ['main', 'dev'].map(name => ({ name, isCurrent: name === status.branch, isRemote: false }));
+            return ['main', 'dev'].map(name => ({ name, isCurrent: name === status.branch, isRemote: false }))
+              .concat(git.remotes.map(name => ({ name, isRemote: true, isCurrent: false })));
           case 'checkout_branch': status.branch = args.branchName; break;
           case 'create_branch': status.branch = args.newBranchName; break;
           case 'stage_file':
@@ -99,6 +110,7 @@ const test = base.extend({
           case 'discard_file': status.changes = status.changes.filter(f => f.path !== args.filePath); break;
           case 'commit_changes': status.changes = status.changes.filter(f => f.indexStatus === '.'); break;
           case 'get_commit_detail': return { subject: '前の件名', body: '本文' };
+          case 'get_file_commit_diff':
           case 'get_commit_file_diff':
           case 'get_working_diff': return { title: args.filePath, hunks: [] };
           case 'get_autostart': return false;
@@ -106,10 +118,29 @@ const test = base.extend({
           case 'get_dock_state': return { docked: false };
           case 'set_window_docked': return args.edge || 'right';
           case 'toggle_diff_window': diffOpen = !diffOpen; return diffOpen;
-          case 'show_diff_window': diffOpen = true; break;
+          case 'show_diff_window':
+            diffOpen = true;
+            if (args.diff && window.deliverDiff) await window.deliverDiff(args.diff);
+            break;
           case 'hide_diff_window': diffOpen = false; break;
           // これらは返り値を使わない。呼び出し先や回数を各テストで検証する。
           case 'ui_ready':
+          case 'notify_new_commits':
+          case 'ctx_checkout_detached':
+          case 'ctx_reset_to':
+          case 'ctx_create_tag':
+          case 'ctx_create_branch_at':
+          case 'ctx_cherry_pick':
+          case 'ctx_revert_commit':
+          case 'ctx_abort_op':
+          case 'ctx_reveal_in_explorer':
+          case 'ctx_open_default':
+          case 'ext_rename_branch':
+          case 'ext_create_branch_from':
+          case 'ext_delete_branch':
+          case 'ext_delete_remote_branch':
+          case 'ext_merge_branch':
+          case 'ext_merge_abort':
           case 'open_in_explorer':
           case 'hunk_apply':
           case 'ext_push_branch':

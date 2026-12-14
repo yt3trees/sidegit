@@ -42,6 +42,7 @@
   async function del(b) {
     if (b.isCurrent) { showToast('現在のブランチは削除できません', 'error'); return; }
     if (b.isRemote) return delRemote(b);
+    const version = state.repoVersion;
     const ok = await askChoice({
       title: 'ブランチを削除',
       message: `ローカルブランチ「${b.name}」を削除しますか?`,
@@ -53,8 +54,11 @@
     if (!ok) return;
     try {
       await invoke('ext_delete_branch', { repoPath: repo(), name: b.name, force: false });
+      if (version !== state.repoVersion) return;
       await afterChange(`ブランチを削除しました: ${b.name}`);
     } catch (err) {
+      // 移動先に同名のブランチがあっても強制削除を提案しない。
+      if (version !== state.repoVersion) return;
       if (String(err).startsWith('UNMERGED:')) {
         const force = await askChoice({
           title: '未マージのブランチです',
@@ -92,6 +96,7 @@
   }
 
   async function merge(b) {
+    const version = state.repoVersion;
     const cur = state.status && state.status.branch;
     const ok = await askChoice({
       title: 'ブランチをマージ',
@@ -104,11 +109,14 @@
     if (!ok) return;
     try {
       const out = await invoke('ext_merge_branch', { repoPath: repo(), name: b.name });
+      if (version !== state.repoVersion) return;
       await afterChange(/Already up to date|Already up-to-date/i.test(out || '') ? '既に最新です (マージするものはありません)' : `マージしました: ${b.name}`);
     } catch (err) {
+      if (version !== state.repoVersion) return;
       const msg = String(err);
       if (msg.startsWith('CONFLICT:')) {
         await G.refreshAll(true);
+        if (version !== state.repoVersion) return;
         const files = msg.slice('CONFLICT:'.length).split('\n').filter(Boolean);
         const choice = await askChoice({
           title: 'マージで競合が発生しました',
