@@ -312,6 +312,14 @@
         <div id="modalTitle" class="modal-title"></div>
         <div id="modalMessage" class="modal-message"></div>
         <div id="aiOptions" hidden>
+          <div id="aiPreview">
+            <div role="status"><strong id="aiMode"></strong><div id="aiSize"></div></div>
+            <details id="aiSamples" hidden>
+              <summary>抜粋するファイルと選び方</summary>
+              <div id="aiPaths"></div>
+              ファイル名やフォルダ名で文書や生成物などを後回しにし、各フォルダから変更行数の多い順に最大12件を選びます。
+            </details>
+          </div>
           <div class="ai-row">
             <label>モデル <select id="aiModel">
               <option value="default">Default（CLI 標準）</option>

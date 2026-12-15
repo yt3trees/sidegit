@@ -1095,6 +1095,10 @@ body.is-mini .sidebar {
 .ai-row { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .ai-row label { display: grid; gap: 4px; flex: 1 0 auto; }
 #aiLastModel { overflow-wrap: anywhere; user-select: text; }
+#aiPreview { background: var(--bg); padding: 8px 10px; border-radius: 5px; overflow-wrap: anywhere; }
+#aiMode { color: var(--text); }
+#aiSamples summary { cursor: pointer; color: var(--blue); margin-top: 3px; }
+#aiPaths { white-space: pre-wrap; user-select: text; margin: 5px 0; max-height: 9em; overflow-y: auto; color: var(--text); }
 #aiOptions select, #aiInstructions, #aiCustomModel {
   background: var(--bg);
   color: var(--text);

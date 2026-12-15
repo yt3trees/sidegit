@@ -1667,6 +1667,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            ext_ai::preview_commit_message,
             ext_ai::generate_commit_message,
             ext_hunk::hunk_apply,
             get_repo_status,

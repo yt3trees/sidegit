@@ -65,7 +65,8 @@ const test = base.extend({
           });
         }
         switch (cmd) {
-          case 'generate_commit_message': return { message: 'fix: 変更を反映', models: git.models ?? ['claude-test-1'] };
+          case 'preview_commit_message': return { previewId: [1], bytes: 2048, summary: git.preview };
+          case 'generate_commit_message': return { message: 'fix: 変更を反映', models: git.models ?? ['claude-test-1'], summary: git.summary };
           case 'get_repo_status': return snapshot;
           case 'worktree_list': return structuredClone({ ...git.wt, base: args.base || 'refs/heads/main' });
           case 'worktree_commits': return [git.wt.trees[1].latest];

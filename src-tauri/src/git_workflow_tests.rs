@@ -103,11 +103,47 @@ fn ai_reads_only_staged_content() {
     repo.write("test.txt", "staged\n");
     repo.git(&["add", "test.txt"]);
     repo.write("test.txt", "private\n");
-    let text = String::from_utf8(diff().unwrap()).unwrap();
+    let text = diff().unwrap().text;
     assert!(text.contains("+staged") && !text.contains("private"));
     repo.write("test.txt", &"x".repeat(70000));
     repo.git(&["add", "test.txt"]);
-    assert!(diff().is_err());
+    let large = diff().unwrap();
+    assert!(large.summary.is_some());
+    assert!(large.text.len() <= 65536 && large.text.contains("[truncated]"));
+}
+
+#[test]
+fn ai_samples_across_directories_and_tracks_omitted_files() {
+    let repo = Repo::new();
+    for dir in ["src", "ui"] {
+        fs::create_dir(repo.0.join(dir)).unwrap();
+    }
+    for i in 0..400 {
+        repo.write(&format!("src/{i:03}-{}.rs", "a".repeat(60)), "code\n");
+    }
+    repo.write("src/z.rs", "first\nsecond\n");
+    repo.write("ui/日本語[1].js", "visible\n");
+    repo.write("package-lock.json", &"ignored\n".repeat(10000));
+    repo.git(&["add", "."]);
+    repo.write("ui/日本語[1].js", "private\n");
+    let diff = || block_on(crate::ext_ai::staged_diff(repo.path())).unwrap();
+    let before = diff();
+    assert!(before.summary.as_ref().unwrap().notice().contains("ディレクトリ集計・全403件中12件"));
+    assert!(before.text.len() <= 65536);
+    assert!(before.text.contains("+visible") && before.text.contains("+second"));
+    assert!(!before.text.contains("ignored") && !before.text.contains("private"));
+    repo.write("package-lock.json", &"changed\n".repeat(10000));
+    repo.git(&["add", "package-lock.json"]);
+    let after = diff();
+    assert_eq!(before.text, after.text);
+    assert_ne!(before.fingerprint, after.fingerprint);
+    assert_ne!(before.preview_id(), after.preview_id());
+    let options = serde_json::from_value(serde_json::json!({
+        "previewId": before.preview_id(), "model": "default", "language": "日本語",
+        "history": false, "instructions": "", "prefix": ""
+    })).unwrap();
+    let result = block_on(crate::ext_ai::generate_commit_message(repo.path().into(), options));
+    assert!(matches!(result, Err(e) if e.contains("送信しませんでした")));
 }
 
 impl Drop for Repo {
