@@ -346,6 +346,58 @@ pub async fn lv_compare(repo_path: String, base: String, compare: String) -> Res
     })
 }
 
+// 共通祖先を経由せず直接比較する。比較先の省略は作業ツリー。
+// 改名は削除と追加に分け、一覧と単一パスの差分を一致させる。
+async fn revision_diff(repo: &str, from: &str, to: Option<&str>, path: Option<&str>) -> Result<String, String> {
+    let mut args = vec!["diff", "--no-renames", "--no-color"];
+    if path.is_none() {
+        args.extend(["--raw", "--numstat", "-z"]);
+    }
+    for hash in std::iter::once(from).chain(to) {
+        if !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("コミットハッシュが不正です".into());
+        }
+        args.push(hash);
+    }
+    args.push("--");
+    args.extend(path);
+    run_git(repo, &args).await
+}
+
+#[tauri::command]
+pub async fn lv_revision_files(repo_path: String, from: String, to: Option<String>) -> Result<Vec<LvFile>, String> {
+    let raw = revision_diff(&repo_path, &from, to.as_deref(), None).await?;
+    // --raw のメタデータとパスの組の後に、--numstat の行数とパスが続く。
+    // 1 回の diff で取得し、作業中の変更が一覧と行数の間に入らないようにする。
+    let mut fields = raw.split_terminator('\0').peekable();
+    let mut files = Vec::new();
+    let mut indices = std::collections::HashMap::new();
+    while fields.peek().is_some_and(|field| field.starts_with(':')) {
+        let meta = fields.next().unwrap();
+        let path = fields.next().ok_or("差分のファイル名を取得できませんでした")?;
+        let status = meta.split_whitespace().last().unwrap_or("M");
+        indices.insert(path, files.len());
+        files.push(LvFile { path: path.into(), status: status.into(), additions: None, deletions: None });
+    }
+    for field in fields {
+        let mut parts = field.splitn(3, '\t');
+        if let (Some(add), Some(del), Some(path)) = (parts.next(), parts.next(), parts.next()) {
+            if let Some(&i) = indices.get(path) {
+                files[i].additions = add.parse().ok();
+                files[i].deletions = del.parse().ok();
+            }
+        }
+    }
+    Ok(files)
+}
+
+#[tauri::command]
+pub async fn lv_revision_diff(repo_path: String, from: String, to: Option<String>, file_path: String) -> Result<DiffResult, String> {
+    let raw = revision_diff(&repo_path, &from, to.as_deref(), Some(&file_path)).await?;
+    let target = to.as_ref().map_or("作業ツリー", |hash| &hash[..7]);
+    Ok(parse_unified_diff(format!("{} → {target} · {file_path}", &from[..7]), &raw))
+}
+
 /// base...compare での 1 ファイルの差分
 #[tauri::command]
 pub async fn lv_compare_file_diff(repo_path: String, base: String, compare: String, file_path: String) -> Result<DiffResult, String> {
@@ -525,6 +577,15 @@ added in remote\n  their  100644 8ba3 new.txt\n@@ -0,0 +1 @@\n+n\n";
             assert_eq!(only[0].subject, "feat: a");
             assert_eq!(lv_list_refs(repo.clone()).await.unwrap().head_branch.as_deref(), Some("main"));
 
+            let feat = only[0].hash.clone();
+            let files = lv_revision_files(repo.clone(), refs.head.clone(), Some(feat.clone())).await.unwrap();
+            assert_eq!(files.iter().map(|f| (f.path.as_str(), f.status.as_str())).collect::<Vec<_>>(),
+                       [("a.txt", "M"), ("b.txt", "A"), ("c.txt", "D")]);
+            assert_eq!(files.iter().map(|f| (f.additions, f.deletions)).collect::<Vec<_>>(),
+                       [(Some(1), Some(1)), (Some(1), Some(0)), (Some(0), Some(1))]);
+            let deleted = lv_revision_diff(repo.clone(), refs.head.clone(), Some(feat), "c.txt".into()).await.unwrap();
+            assert_eq!((deleted.additions, deleted.deletions), (0, 1));
+
             let c = lv_compare(repo.clone(), "main".into(), "feat".into()).await.unwrap();
             assert_eq!(c.compare_only.len(), 2);
             assert_eq!(c.base_only.len(), 1);
@@ -540,6 +601,20 @@ added in remote\n  their  100644 8ba3 new.txt\n@@ -0,0 +1 @@\n+n\n";
             lv_merge(repo.clone(), "main".into(), "feat".into(), "no-ff".into()).await.unwrap();
             let parents = sh(&dir, &["rev-list", "--parents", "-n", "1", "HEAD"]);
             assert_eq!(parents.split_whitespace().count(), 3, "マージコミットができる");
+            let head = lv_list_refs(repo.clone()).await.unwrap().head;
+            assert!(lv_revision_files(repo.clone(), head.clone(), None).await.unwrap().is_empty());
+            std::fs::write(dir.join("a.txt"), "index\n").unwrap();
+            sh(&dir, &["add", "a.txt"]);
+            std::fs::write(dir.join("a.txt"), "work\nmore\n").unwrap();
+            std::fs::write(dir.join("画像 1.bin"), [0, 1, 2]).unwrap();
+            sh(&dir, &["add", "画像 1.bin"]);
+            let files = lv_revision_files(repo.clone(), head.clone(), None).await.unwrap();
+            assert_eq!((files[0].additions, files[0].deletions), (Some(2), Some(1)));
+            assert_eq!(files[1].path, "画像 1.bin");
+            assert_eq!((files[1].additions, files[1].deletions), (None, None));
+            assert_eq!(files[0].path, "a.txt");
+            let diff = lv_revision_diff(repo.clone(), head, None, "a.txt".into()).await.unwrap();
+            assert_eq!((diff.additions, diff.deletions), (2, 1));
         });
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -123,6 +123,26 @@
         starts.forEach((h) => ancestors(h).forEach((x) => reach.add(x)));
         return commits.filter((c) => reach.has(c.hash)).slice(0, a.limit || 400).map(plain);
       }
+      case 'lv_revision_files': {
+        const to = a.to || headHash();
+        const reversed = range(to, a.from).map(c => ({
+          ...c,
+          files: c.files.map(([status, path, add, del]) => [
+            status === 'A' ? 'D' : status === 'D' ? 'A' : status, path, del, add,
+          ]),
+        }));
+        const files = aggregate([...range(a.from, to), ...reversed]);
+        if (!a.to) {
+          for (const c of worktree) {
+            if (!['?', 'U'].includes(c.workStatus) && !files.some(f => f.path === c.path)) {
+              const status = c.workStatus === '.' ? c.indexStatus : c.workStatus;
+              files.push({ path: c.path, status, additions: 2, deletions: status === 'A' ? 0 : 1 });
+            }
+          }
+        }
+        return files;
+      }
+      case 'lv_revision_diff': return diffFor(`${a.from} → ${a.to || '作業ツリー'} · ${a.filePath}`);
       case 'lv_compare': {
         await wait(150);
         const cmpOnly = range(a.base, a.compare);

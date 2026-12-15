@@ -1,5 +1,84 @@
 const { test, expect, branch } = require('./log-fixture');
 
+test('履歴の右クリックで作業ツリーとの差分を開く', async ({ page, log }) => {
+  const row = page.locator('.lv-row:not(.wt)').nth(2);
+  const from = await row.getAttribute('data-hash');
+  await row.locator('.date').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '作業ツリーと比較' }).click();
+  const file = page.locator('#lvDetail .lv-file').first();
+  const filePath = await file.getAttribute('data-path');
+  await file.click();
+  await expect(page.locator('#lvDiff')).toBeVisible();
+  expect(await log.calls('lv_revision_diff')).toEqual([
+    { cmd: 'lv_revision_diff', repoPath: '/alpha', from, to: null, filePath },
+  ]);
+});
+
+test('作業ツリー比較の表にアクションと行数を表示し、バイナリは行数に含めない', async ({ page, log }) => {
+  await page.setViewportSize({ width: 720, height: 420 });
+  await log.hold('lv_revision_files');
+  await page.locator('.lv-row:not(.wt) .date').first().click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '作業ツリーと比較' }).click();
+  await log.wait('lv_revision_files');
+  await log.finish('lv_revision_files', [
+    { path: 'README.md', status: 'M', additions: 7, deletions: 3 },
+    { path: 'src/main.rs', status: 'A', additions: 366, deletions: 0 },
+    { path: '.env', status: 'D', additions: 0, deletions: 9 },
+    { path: '画像.png', status: 'A', additions: null, deletions: null },
+  ]);
+  const table = page.getByRole('table', { name: '差分ファイル' });
+  await expect(table.locator('th')).toHaveText(['ファイル', '拡張子', 'アクション', '追加した行', '削除した行']);
+  await expect(table.locator('tbody tr').nth(0).locator('td')).toHaveText(['README.md', '.md', '変更', '7', '3']);
+  await expect(table.locator('tbody tr').nth(1).locator('td')).toHaveText(['src/main.rs', '.rs', '追加', '366', '0']);
+  await expect(table.locator('tbody tr').nth(2).locator('td')).toHaveText(['.env', '', '削除', '0', '9']);
+  await expect(table.locator('tbody tr').nth(3).locator('td')).toHaveText(['画像.png', '.png', '追加', '—', '—']);
+  await expect(page.locator('.lv-rev-total')).toHaveText('4 ファイル +373 −12');
+  await expect(table.locator('th').last()).toBeInViewport();
+  expect(await table.locator('th').evaluateAll(cells => cells.every(c => c.scrollWidth <= c.clientWidth))).toBe(true);
+});
+
+for (const index of [0, 2]) {
+  test('Ctrl で選択した2行のどちらからでも比較・反転できる ' + index, async ({ page, log }) => {
+    const rows = page.locator('.lv-row:not(.wt)');
+    const from = await rows.nth(2).getAttribute('data-hash');
+    const to = await rows.first().getAttribute('data-hash');
+    await rows.nth(index).locator('.date').click();
+    await rows.nth(2 - index).locator('.date').click({ modifiers: ['Control'] });
+    await rows.nth(index).locator('.date').click({ button: 'right' });
+    await expect(page.locator('.lv-row.sel')).toHaveCount(2);
+    await page.getByRole('menuitem', { name: 'リビジョンの比較' }).click();
+    await expect(page.locator('#lvDetail .lv-file').first()).toBeVisible();
+    await page.locator('#lvReverse').click();
+    await expect(page.locator('#lvDetail .lv-file').first()).toBeVisible();
+    expect(await log.calls('lv_revision_files')).toEqual([
+      { cmd: 'lv_revision_files', repoPath: '/alpha', from, to },
+      { cmd: 'lv_revision_files', repoPath: '/alpha', from: to, to: from },
+    ]);
+    expect(await log.calls('lv_compare')).toEqual([]);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.lv-row.sel')).toHaveCount(1);
+    await expect(page.locator('#lvReverse')).toHaveCount(0);
+  });
+}
+
+test('Ctrl で選択を外し、比較結果の読み込み中に別の行へ移動できる', async ({ page, log }) => {
+  const rows = page.locator('.lv-row:not(.wt)');
+  const ctrl = { modifiers: ['Control'] };
+  await rows.first().locator('.date').click();
+  await rows.nth(2).locator('.date').click(ctrl);
+  await rows.first().locator('.date').click(ctrl);
+  const selected = await rows.nth(2).getAttribute('data-hash');
+  await expect(page.locator('.lv-row.sel')).toHaveAttribute('data-hash', selected);
+  await log.hold('lv_revision_files');
+  await rows.nth(2).locator('.date').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '作業ツリーと比較' }).click();
+  await log.wait('lv_revision_files');
+  await rows.first().locator('.date').click();
+  await log.finish('lv_revision_files', [{ path: 'stale.txt', status: 'M' }]);
+  await expect(page.locator('#lvDetail .lv-meta')).toContainText(await rows.first().getAttribute('data-hash'));
+  await expect(page.locator('#lvDetail')).not.toContainText('stale.txt');
+});
+
 const feature = 'feature/log-view';
 const other = 'feature/merge-preview';
 

@@ -46,6 +46,8 @@
     changes: [],
     hidden: new Set(), // グラフに出さないブランチ (完全な ref 名)
     picked: [], // Ctrl+クリックで比較対象に選んだブランチ名
+    anchor: null,
+    revision: null,
     selected: null, // 'WT' またはコミットハッシュ
     search: '',
     author: '',
@@ -247,6 +249,10 @@
     }
     buildGraph();
     const valid = (h) => (h === 'WT' ? !state.focusRef && state.changes.length > 0 : graph.byHash.has(h));
+    if (select || !valid(state.selected) || (state.anchor && !valid(state.anchor))) {
+      if (state.revision) closeDiff();
+      state.anchor = state.revision = null;
+    }
     if (select && valid(select)) state.selected = select;
     else if (!valid(state.selected)) state.selected = valid('WT') ? 'WT' : valid(state.head) ? state.head : state.commits[0]?.hash || null;
     if (!state.base || (!refByName(state.base) && !isHash(state.base))) state.base = state.headBranch || '';
@@ -499,7 +505,7 @@
     $('lvHistory').style.setProperty('--lv-graph-w', `${graphW}px`);
     let html = graphSvg(list, pos, edges, graphW);
     for (const c of list) {
-      const cls = ['lv-row', c.hash === 'WT' ? 'wt' : '', c.parents.length > 1 ? 'merge' : '', state.selected === c.hash ? 'sel' : '', matches(c) ? '' : 'dim'].join(' ');
+      const cls = ['lv-row', c.hash === 'WT' ? 'wt' : '', c.parents.length > 1 ? 'merge' : '', (state.selected === c.hash || state.anchor === c.hash) ? 'sel' : '', matches(c) ? '' : 'dim'].join(' ');
       html += `<div class="${cls}" data-hash="${c.hash}">
         <div></div>
         <div class="desc">${c.hash === 'WT' ? '' : refBadges(c.hash)}<span class="subj">${esc(c.subject)}</span></div>
@@ -529,14 +535,27 @@
     }
   }
 
-  function selectCommit(hash, scroll = false) {
+  function selectCommit(hash, scroll = false, extend = false) {
     if (!hash) return;
     if (hash !== 'WT' && !graph.byHash.has(hash)) {
       toast('そのコミットは表示中の履歴にありません (ブランチの表示や読み込み件数を確認してください)');
       return;
     }
+    if (state.revision || extend) closeDiff();
+    state.revision = null;
+    if (extend && hash !== 'WT' && state.selected && state.selected !== 'WT') {
+      if (hash === state.anchor || hash === state.selected) {
+        if (hash === state.anchor) hash = state.selected;
+        else if (state.anchor) hash = state.anchor;
+        state.anchor = null;
+      } else {
+        state.anchor = state.selected;
+      }
+    } else {
+      state.anchor = null;
+    }
     state.selected = hash;
-    for (const row of $('lvRows').querySelectorAll('.lv-row')) row.classList.toggle('sel', row.dataset.hash === hash);
+    for (const row of $('lvRows').querySelectorAll('.lv-row')) row.classList.toggle('sel', row.dataset.hash === hash || row.dataset.hash === state.anchor);
     renderDetail();
     if (scroll) scrollToSelected();
   }
@@ -553,7 +572,7 @@
     const ref = e.target.closest('[data-refname]');
     if (ref && (e.ctrlKey || e.metaKey)) return togglePick(ref.dataset.refname);
     const row = e.target.closest('.lv-row');
-    if (row) selectCommit(row.dataset.hash);
+    if (row) selectCommit(row.dataset.hash, false, e.ctrlKey || e.metaKey);
   });
   $('lvRows').addEventListener('dblclick', (e) => {
     const ref = e.target.closest('[data-refname]');
@@ -564,6 +583,14 @@
     const row = e.target.closest('.lv-row');
     if (!ref && !row) return;
     e.preventDefault();
+    if (state.anchor && row && [state.anchor, state.selected].includes(row.dataset.hash)) {
+      // 履歴は新しい順。クリック順によらず下の行から上の行へ比較する。
+      const [to, from] = state.commits.filter(c => c.hash === state.anchor || c.hash === state.selected);
+      return openMenu(e, [
+        { h: `${short(from.hash)} → ${short(to.hash)}` },
+        { label: 'リビジョンの比較', action: () => compareRevisions(from.hash, to.hash) },
+      ]);
+    }
     if (ref) return openMenu(e, refMenu(ref.dataset.refname));
     selectCommit(row.dataset.hash);
     openMenu(e, row.dataset.hash === 'WT' ? worktreeMenu() : commitMenu(row.dataset.hash));
@@ -586,11 +613,65 @@
       <span class="st ${esc(st)}">${esc(st)}</span><span class="path"><bdi>${esc(path)}</bdi></span>${extra}</div>`;
   }
 
+  function compareRevisions(from, to = null) {
+    closeDiff();
+    state.revision = { from, to };
+    renderDetail();
+  }
+
+  const revisionActions = { A: '追加', M: '変更', D: '削除', T: '種類変更', U: '競合', R: '名前変更', C: 'コピー' };
+
+  function revisionRow(f, from, to) {
+    const path = esc(f.path);
+    const name = f.path.split('/').pop();
+    const dot = name.lastIndexOf('.');
+    const ext = dot > 0 ? esc(name.slice(dot)) : '';
+    const key = esc(`r:${from}:${to}:${f.path}`);
+    return `<tr class="lv-file ${state.diffKey === key ? 'active' : ''}" data-key="${key}" data-path="${path}">
+      <td class="path" title="${path}"><bdi>${path}</bdi></td>
+      <td title="${ext}">${ext}</td>
+      <td><span class="st ${esc(f.status)}">${esc(revisionActions[f.status] || f.status)}</span></td>
+      <td class="lv-added">${f.additions ?? '—'}</td><td class="lv-deleted">${f.deletions ?? '—'}</td>
+    </tr>`;
+  }
+
+  async function renderRevision(el, seq) {
+    const { from, to } = state.revision;
+    const describe = h => h ? esc(`${h}  ${graph.byHash.get(h)?.subject || ''}`) : '作業ツリー (未追跡ファイルを除く)';
+    el.innerHTML = `<section class="lv-revision">
+      <div class="lv-rev-bar">
+        <strong>${to ? 'リビジョンの比較' : '作業ツリーと比較'}</strong>
+        <span class="lv-rev-range"><span title="${describe(from)}">${short(from)}</span> →
+          <span title="${describe(to)}">${to ? short(to) : '作業ツリー'}</span></span>
+        <span class="lv-rev-total" aria-live="polite"></span>
+        ${to ? '<button class="lv-btn" id="lvReverse">入れ替える</button>' : ''}
+        <button class="lv-btn" id="lvEndRevision">比較を終了</button>
+      </div>
+      <div class="lv-files"><div class="lv-empty">読み込み中…</div></div>
+    </section>`;
+    try {
+      const files = await invoke('lv_revision_files', { repoPath: state.repo, from, to });
+      if (seq !== detailSeq) return;
+      const sum = prop => files.reduce((n, f) => n + (f[prop] ?? 0), 0).toLocaleString('ja-JP');
+      el.querySelector('.lv-rev-total').innerHTML = `${files.length} ファイル
+        <span class="lv-added">+${sum('additions')}</span>
+        <span class="lv-deleted">−${sum('deletions')}</span>`;
+      el.querySelector('.lv-files').innerHTML = files.length ? `
+        <table aria-label="差分ファイル">
+          <thead><tr><th>ファイル</th><th>拡張子</th><th>アクション</th><th>追加した行</th><th>削除した行</th></tr></thead>
+          <tbody>${files.map(f => revisionRow(f, from, to)).join('')}</tbody>
+        </table>` : '<div class="lv-empty">差分はありません</div>';
+    } catch (e) {
+      if (seq === detailSeq) el.querySelector('.lv-files').innerHTML = `<div class="lv-state error">${esc(errText(e))}</div>`;
+    }
+  }
+
   async function renderDetail() {
     // キャッシュ済みの行や作業ツリーを選んだ場合も、前の行の応答を無効にする。
     const seq = ++detailSeq;
     const el = $('lvDetail');
     const hash = state.selected;
+    if (state.revision) return renderRevision(el, seq);
     if (!hash) { el.innerHTML = ''; return; }
     if (hash === 'WT') {
       const files = state.changes.map((c) => {
@@ -641,11 +722,15 @@
   }
 
   $('lvDetail').addEventListener('click', (e) => {
+    if (e.target.id === 'lvReverse') return compareRevisions(state.revision.to, state.revision.from);
+    if (e.target.id === 'lvEndRevision') return selectCommit(state.selected);
     const f = e.target.closest('.lv-file');
     if (!f) return;
     const key = f.dataset.key;
     const path = f.dataset.path;
-    if (key.startsWith('w:')) {
+    if (key.startsWith('r:')) {
+      openDiff(key, () => invoke('lv_revision_diff', { repoPath: state.repo, ...state.revision, filePath: path }));
+    } else if (key.startsWith('w:')) {
       const c = state.changes.find((x) => x.path === path);
       if (!c) return;
       const unstaged = c.workStatus && c.workStatus !== '.';
@@ -1074,6 +1159,8 @@
     const c = graph.byHash.get(hash);
     return [
       { h: `${short(hash)} ${c ? c.subject : ''}` },
+      { label: '作業ツリーと比較', action: () => compareRevisions(hash) },
+      { sep: true },
       { label: head ? `"${head}" へマージ…` : '現在のブランチへマージ…', action: () => openCompare(head, hash), disabled: !head || inHead },
       { label: head ? `"${head}" をここへリベース…` : 'リベース…', action: () => rebaseOnto(hash, short(hash)), disabled: !head || hash === state.head },
       { label: 'このコミットをチェリーピック', action: () => runOp(() => invoke('ctx_cherry_pick', { repoPath: state.repo, hash }), { okMsg: `${short(hash)} をチェリーピックしました`, conflictKind: 'cherry-pick', errPrefix: 'チェリーピックできませんでした' }), disabled: inHead },
@@ -1210,7 +1297,7 @@
     state.commits = [];
     state.refs = [];
     state.limit = PAGE;
-    state.selected = null;
+    state.selected = state.anchor = state.revision = null;
     state.picked = [];
     state.base = '';
     state.compare = '';
@@ -1239,6 +1326,7 @@
     if (e.key === 'Escape') {
       if (document.querySelector('.lv-menu')) closeMenu();
       else if (isDiffOpen()) closeDiff();
+      else if (state.mode === 'history' && (state.anchor || state.revision)) selectCommit(state.selected);
       else if (state.picked.length) { state.picked = []; renderSide(); }
       else if (document.activeElement === $('lvSearch') && state.search) { $('lvSearch').value = ''; state.search = ''; applyFilter(); }
       else if (isTauri) { state.shown = false; invoke('hide_log_window'); }

@@ -91,7 +91,7 @@ input.lv-input { width: 220px; }
 .lv-pick button { margin-top: 6px; width: 100%; padding: 4px; background: var(--surface-active); border: none; border-radius: 4px; color: var(--blue); font: inherit; cursor: pointer; }
 
 /* 履歴 */
-.lv-history { display: grid; grid-template-rows: 1fr 5px var(--lv-detail-h, 240px); min-height: 0; min-width: 0; }
+.lv-history { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr 5px var(--lv-detail-h, 240px); min-height: 0; min-width: 0; }
 .lv-table { display: flex; flex-direction: column; min-height: 0; }
 .lv-thead, .lv-row { display: grid; grid-template-columns: var(--lv-graph-w, 60px) minmax(200px, 1fr) 132px 110px 76px; align-items: center; }
 .lv-thead { height: 26px; font-size: 11px; color: var(--text-dim); border-bottom: 1px solid var(--border); background: var(--surface); }
@@ -150,6 +150,33 @@ body.lv-resizing { cursor: row-resize; user-select: none; }
 .lv-file .tag.conflict { color: var(--red); border-color: var(--red); }
 .lv-file .tag.staged { color: var(--green); border-color: rgba(63, 185, 80, .5); }
 .lv-empty { padding: 6px 12px; color: var(--text-dim); font-size: 12px; }
+
+/* 履歴の下段で2地点の差分を表示 */
+.lv-detail:has(.lv-revision) { grid-template-columns: minmax(0, 1fr); }
+.lv-revision { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.lv-rev-bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 2px 12px; padding: 4px 12px;
+  background: var(--surface); border-top: 2px solid var(--blue); font-size: 12px;
+}
+.lv-rev-range { font-family: var(--font-mono); color: var(--blue); user-select: text; }
+.lv-rev-total { margin-right: auto; display: flex; gap: 10px; font-variant-numeric: tabular-nums; }
+.lv-revision .lv-files { padding: 0; }
+.lv-revision table { width: 100%; table-layout: fixed; border-spacing: 0; font-size: 12px; text-align: left; }
+.lv-revision th, .lv-revision td { padding: 4px 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lv-revision th {
+  position: sticky; top: 0; background: var(--surface); color: var(--text-muted);
+  border-bottom: 1px solid var(--border); font-weight: 500;
+}
+.lv-revision th:nth-child(2) { width: 12%; }
+.lv-revision th:nth-child(3) { width: 84px; }
+.lv-revision th:nth-last-child(-n+2) { width: 90px; text-align: right; }
+.lv-revision .lv-file { display: table-row; }
+.lv-revision .lv-file .path { text-align: left; }
+.lv-revision .st { font-family: var(--font-ui); font-weight: 500; }
+.lv-revision td:nth-child(2) { color: var(--text-muted); }
+.lv-revision td:nth-last-child(-n+2) { text-align: right; font-variant-numeric: tabular-nums; }
+.lv-revision .lv-added { color: var(--green); }
+.lv-revision .lv-deleted { color: var(--red); }
 
 /* 比較 */
 .lv-compare { display: grid; grid-template-rows: auto auto 1fr auto; min-height: 0; min-width: 0; }
