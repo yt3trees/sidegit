@@ -118,7 +118,7 @@
       }
       case 'lv_get_log': {
         const starts = (a.refs && a.refs.length ? a.refs : refs.map((r) => r.name)).map(resolve);
-        starts.push(headHash());
+        if (a.includeHead !== false) starts.push(headHash());
         const reach = new Set();
         starts.forEach((h) => ancestors(h).forEach((x) => reach.add(x)));
         return commits.filter((c) => reach.has(c.hash)).slice(0, a.limit || 400).map(plain);

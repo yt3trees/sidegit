@@ -38,6 +38,7 @@
     refs: [],
     head: '',
     headBranch: null,
+    focusRef: null, // 一時的にこの ref だけの履歴を表示
     commits: [],
     limit: PAGE,
     logState: 'idle', // 'loading' | 'ready' | 'error'
@@ -200,7 +201,8 @@
     graph = { byHash, children, headAncestors, refsAt };
   }
 
-  async function loadAll({ select = null } = {}) {
+  async function loadAll({ jumpRef = null } = {}) {
+    let select = null;
     if (!state.repo) {
       state.logState = 'idle';
       renderAll();
@@ -217,11 +219,22 @@
       ]);
       if (seq !== loadSeq) return;
       state.refs = refs.refs || [];
+      if (state.headBranch !== refs.headBranch || !state.refs.some(r => r.refname === state.focusRef)) state.focusRef = null;
+      select = state.refs.find(r => r.refname === jumpRef)?.target;
       state.head = refs.head || '';
       state.headBranch = refs.headBranch || null;
       state.changes = (status && status.changes) || [];
       state.repoName = (status && status.repoName) || basename(state.repo);
-      const commits = await invoke('lv_get_log', { repoPath, refs: visibleRefArg(), limit: state.limit });
+      const readLog = () => invoke('lv_get_log', {
+        repoPath, refs: state.focusRef ? [state.focusRef] : visibleRefArg(),
+        includeHead: !state.focusRef, limit: state.limit,
+      });
+      let commits = await readLog();
+      if (seq !== loadSeq) return;
+      if (select && !state.focusRef && !commits.some(c => c.hash === select)) {
+        state.focusRef = jumpRef;
+        commits = await readLog();
+      }
       if (seq !== loadSeq) return;
       state.commits = commits || [];
       state.logState = 'ready';
@@ -233,9 +246,9 @@
       state.logError = errText(e);
     }
     buildGraph();
-    const valid = (h) => (h === 'WT' ? state.changes.length > 0 : graph.byHash.has(h));
+    const valid = (h) => (h === 'WT' ? !state.focusRef && state.changes.length > 0 : graph.byHash.has(h));
     if (select && valid(select)) state.selected = select;
-    else if (!valid(state.selected)) state.selected = state.changes.length ? 'WT' : state.head || (state.commits[0] && state.commits[0].hash) || null;
+    else if (!valid(state.selected)) state.selected = valid('WT') ? 'WT' : valid(state.head) ? state.head : state.commits[0]?.hash || null;
     if (!state.base || (!refByName(state.base) && !isHash(state.base))) state.base = state.headBranch || '';
     renderAll();
     if (select) scrollToSelected();
@@ -244,12 +257,13 @@
 
   // ------------------------------------------------------------------ ブランチ一覧
   function renderSide() {
-    const allOn = !state.refs.some((r) => state.hidden.has(r.refname));
-    const noneOn = state.refs.length > 0 && state.refs.every((r) => state.hidden.has(r.refname));
+    const allOn = !state.focusRef && !state.refs.some((r) => state.hidden.has(r.refname));
+    const noneOn = !state.focusRef && state.refs.length > 0 && state.refs.every((r) => state.hidden.has(r.refname));
     let html = `<div class="lv-side-tools">
       <button type="button" class="lv-chip ${allOn ? 'on' : ''}" data-preset="all">すべて表示</button>
       <button type="button" class="lv-chip ${noneOn ? 'on' : ''}" data-preset="head">現在のブランチのみ</button>
       <button type="button" class="lv-chip" data-preset="local">ローカルのみ</button>
+      ${state.focusRef ? '<button type="button" class="lv-chip" data-preset="restore">元の表示に戻す</button>' : ''}
     </div>`;
     for (const kind of ['local', 'remote', 'tag']) {
       const list = state.refs.filter((r) => r.kind === kind);
@@ -261,9 +275,10 @@
         const gone = r.gone ? '<span class="gone" title="上流ブランチが削除されています">gone</span>' : '';
         html += `<div class="lv-br ${r.isHead ? 'current' : ''} ${state.picked.includes(r.name) ? 'picked' : ''}" data-ref="${esc(r.name)}"
             title="クリック: そのコミットへ移動 / Ctrl+クリック: 比較対象に選ぶ / ダブルクリック: チェックアウト / 右クリック: 操作">
-          <input type="checkbox" ${state.hidden.has(r.refname) ? '' : 'checked'} data-toggle="${esc(r.refname)}" title="グラフに表示" aria-label="${esc(r.name)} をグラフに表示">
+          <input type="checkbox" ${(state.focusRef ? state.focusRef !== r.refname : state.hidden.has(r.refname)) ? '' : 'checked'} data-toggle="${esc(r.refname)}" title="グラフに表示" aria-label="${esc(r.name)} をグラフに表示">
           ${r.isHead ? '<span class="head-dot" title="現在のブランチ (HEAD)"></span>' : ''}
-          <span class="name">${esc(r.name)}</span>${ab}${gone}</div>`;
+          <span class="name" title="${esc(r.name)}&#10;クリックで先端へ移動 / ダブルクリックでチェックアウト">${esc(r.name)}</span>${ab}${gone}
+          <button type="button" class="lv-chip ${state.focusRef === r.refname ? 'on' : ''}" data-history="${esc(r.refname)}" aria-label="${esc(r.name)} の履歴のみ表示" title="${esc(r.name)} の履歴のみ表示（チェックアウトしません）">履歴</button></div>`;
       }
       html += '</div>';
     }
@@ -271,11 +286,20 @@
       html += `<div class="lv-pick">${state.picked.map((n) => esc(n)).join(' と ')}${state.picked.length < 2 ? '<br>(もう 1 つを Ctrl+クリック)' : ''}
         ${state.picked.length === 2 ? '<button type="button" id="lvPickedCompare">この 2 つを比較 →</button>' : ''}</div>`;
     }
-    html += '<div class="lv-side-hint">チェックで表示するブランチを絞り込み<br>Ctrl+クリックで 2 つ選ぶと比較</div>';
+    html += '<div class="lv-side-hint">名前をクリックで先端へ移動<br>「履歴」でそのブランチだけを表示<br>チェックで表示するブランチを絞り込み<br>Ctrl+クリックで 2 つ選ぶと比較</div>';
     $('lvSide').innerHTML = html;
   }
 
+  function showRefHistory(refname) {
+    if (state.mode !== 'history') setMode('history');
+    closeDiff();
+    state.focusRef = refname;
+    state.limit = PAGE;
+    loadAll({ jumpRef: refname });
+  }
+
   function setHidden(next) {
+    state.focusRef = null;
     state.hidden = next;
     saveView({ hidden: [...next] });
     loadAll();
@@ -285,7 +309,10 @@
     const preset = e.target.closest('[data-preset]')?.dataset.preset;
     if (preset) {
       const all = state.refs.map((r) => r.refname);
-      if (preset === 'all') setHidden(new Set());
+      if (preset === 'restore') {
+        state.focusRef = null;
+        loadAll();
+      } else if (preset === 'all') setHidden(new Set());
       else if (preset === 'head') setHidden(new Set(all));
       else setHidden(new Set(state.refs.filter((r) => r.kind !== 'local').map((r) => r.refname)));
       return;
@@ -299,9 +326,12 @@
       else openCompare(a, b);
       return;
     }
+    if (e.target.dataset.history) return showRefHistory(e.target.dataset.history);
     const t = e.target.dataset.toggle;
     if (t) {
-      const next = new Set(state.hidden);
+      const next = state.focusRef
+        ? new Set(state.refs.map(r => r.refname).filter(ref => ref !== state.focusRef))
+        : new Set(state.hidden);
       if (next.has(t)) next.delete(t); else next.add(t);
       setHidden(next);
       return;
@@ -310,22 +340,28 @@
     if (!row) return;
     const name = row.dataset.ref;
     if (e.ctrlKey || e.metaKey) return togglePick(name);
-    const r = refByName(name);
+    const refname = row.querySelector('[data-toggle]').dataset.toggle;
+    const r = state.refs.find(ref => ref.refname === refname);
     if (!r) return;
-    if (state.hidden.has(r.refname)) {
-      const next = new Set(state.hidden);
-      next.delete(r.refname);
-      state.hidden = next;
-      saveView({ hidden: [...next] });
-      loadAll({ select: r.target });
+    if (state.mode !== 'history') setMode('history');
+    if (state.focusRef) {
+      if (state.focusRef === r.refname && graph.byHash.has(r.target)) return selectCommit(r.target, true);
+      return showRefHistory(r.refname);
+    }
+    if (state.hidden.delete(r.refname)) {
+      saveView({ hidden: [...state.hidden] });
+      loadAll({ jumpRef: r.refname });
+    } else if (state.logState === 'loading') {
+      loadAll({ jumpRef: r.refname });
+    } else if (!graph.byHash.has(r.target)) {
+      showRefHistory(r.refname);
     } else {
       selectCommit(r.target, true);
     }
-    if (state.mode !== 'history') setMode('history');
   });
   $('lvSide').addEventListener('dblclick', (e) => {
     const row = e.target.closest('[data-ref]');
-    if (row && !e.target.dataset.toggle) checkoutRef(row.dataset.ref);
+    if (row && !e.target.closest('input, button')) checkoutRef(row.dataset.ref);
   });
   $('lvSide').addEventListener('contextmenu', (e) => {
     const row = e.target.closest('[data-ref]');
@@ -342,7 +378,7 @@
   // ------------------------------------------------------------------ 履歴 (グラフ付きの表)
   function rowsForView() {
     const list = state.commits.slice();
-    if (state.changes.length) {
+    if (!state.focusRef && state.changes.length) {
       list.unshift({ hash: 'WT', parents: state.head && graph.byHash.has(state.head) ? [state.head] : [], subject: `未コミットの変更 (${state.changes.length})`, author: '*', timestamp: 0 });
     }
     return list;
@@ -894,6 +930,7 @@
     try {
       await fn();
       if (version !== repoVersion) return false;
+      if (conflictKind === 'merge') state.focusRef = null;
       if (okMsg) toast(okMsg);
       return true;
     } catch (e) {
@@ -1105,6 +1142,7 @@
   // ------------------------------------------------------------------ 全体
   function setMode(mode) {
     state.mode = mode;
+    renderHeader();
     $('lvModeHistory').classList.toggle('on', mode === 'history');
     $('lvModeCompare').classList.toggle('on', mode === 'compare');
     $('lvModeHistory').setAttribute('aria-selected', String(mode === 'history'));
@@ -1132,6 +1170,11 @@
     $('lvRepoName').textContent = state.repo ? state.repoName || basename(state.repo) : 'リポジトリ未選択';
     $('lvRepoName').title = state.repo;
     $('lvHeadName').textContent = state.headBranch ? `· ${state.headBranch}` : state.head ? `· 分離した HEAD (${short(state.head)})` : '';
+    $('lvHeadName').title = state.headBranch || state.head;
+    const viewing = state.mode === 'history' && state.refs.find(r => r.refname === state.focusRef);
+    $('lvViewing').hidden = !viewing;
+    $('lvViewing').textContent = viewing ? `閲覧中: ${viewing.name}` : '';
+    $('lvViewing').title = viewing ? viewing.refname : '';
     document.title = state.repo ? `SideGit ログ - ${state.repoName || basename(state.repo)}` : 'SideGit ログ';
   }
 
@@ -1157,6 +1200,7 @@
     ++cmpSeq;
     state.repoName = state.head = state.logError = state.cmpError = '';
     state.headBranch = null;
+    state.focusRef = null;
     state.changes = [];
     state.logState = repo ? 'loading' : 'idle';
     state.cmpState = 'idle';

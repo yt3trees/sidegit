@@ -23,7 +23,8 @@ body.log-window {
 .lv-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .lv-title .codicon { width: 16px; height: 16px; color: var(--text-muted); flex: none; }
 .lv-repo { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
-.lv-head { color: var(--text-muted); font-size: 12px; white-space: nowrap; }
+.lv-head, .lv-viewing { color: var(--text-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lv-viewing { color: var(--blue); border-left: 1px solid var(--border); padding-left: 8px; margin-left: 2px; }
 .lv-spacer { flex: 1; }
 
 .lv-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; flex: none; }
