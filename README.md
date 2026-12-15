@@ -33,6 +33,16 @@
 
 **Explorer** と **VS Code** で選択中のフォルダを開けます。Windows 版では VS Code のユーザー用・システム用の標準インストール先を検索します。
 
+## AI コミットメッセージ生成（任意）
+
+1. 最新の Claude Code CLI を PATH に追加し、端末で `claude auth login` を実行して Claude Pro / Max でログインします。
+2. SideGit で変更をステージし、コミット欄右上の星アイコンを押します。隣のリストアイコンで選んだ `fix(ui):` などのプレフィックスは維持されます。
+3. モデル（既定は Haiku）、言語（既定は日本語）、履歴の利用、カスタム指示を確認し、「生成」を押します。設定はリポジトリごとに端末内に保存されます。指示の例は「件名は50文字以内。互換性に影響がある場合だけ本文に理由を書く」です。
+4. 生成した下書きを確認・編集し、Ctrl+Enter でコミットします。自動コミットは行いません。
+
+「生成」でステージ済みの差分（最大64 KiB）、ブランチ名、接頭辞、指示を Claude に送ります。履歴の利用が有効な場合は直近10件の件名を送り、その中の本人の件名も文体の参考にします。送信前に機密情報が含まれていないか確認してください。競合中、amend 中、マージなどの操作中は生成できません。
+
+SideGit は Claude Code のログイン状態を確認し、Pro / Max を確認できない場合は生成を中止します。API キーへの自動切り替えはありません。**追加料金を避けるには、Claude 側の有料追加利用を無効にしてください。** [サブスクリプションの利用枠](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan) と [追加利用の管理](https://support.claude.com/en/articles/12429409-manage-usage-credits-for-paid-claude-plans) を参照してください。
 
 ## 動作に必要な環境 (Windows)
 

@@ -232,6 +232,20 @@
           </div>
           <div class="commit-input-wrap">
             <textarea id="commitMessage" class="commit-input" rows="2" placeholder="コミットメッセージ (Ctrl+Enter でコミット)" spellcheck="false"></textarea>
+            <div class="cc-bar">
+              <button class="cc-toggle" type="button" aria-expanded="false" aria-label="プレフィックスを選択" title="プレフィックスを選択（feat:、fix: など）">
+                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+                  <path d="M5.5 3.5h8.75M5.5 8h8.75M5.5 12.5H12"/>
+                  <path d="M1.75 3.5h.15M1.75 8h.15M1.75 12.5h.15" stroke-width="2"/>
+                </svg>
+              </button>
+              <button id="btnGenerate" type="button" disabled aria-label="コミットメッセージを生成" title="ステージした変更からメッセージを生成">
+                <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+                  <path d="M10 4Q11 12 19 13Q11 14 10 22Q9 14 1 13Q9 12 10 4Z M19 2v6m-3-3h6"/>
+                </svg>
+                <span class="spinner" aria-hidden="true"></span>
+              </button>
+            </div>
           </div>
           <button id="btnCommit" class="btn-commit" type="button" disabled>
             <span class="spinner"></span>
@@ -297,6 +311,15 @@
       <div class="modal">
         <div id="modalTitle" class="modal-title"></div>
         <div id="modalMessage" class="modal-message"></div>
+        <div id="aiOptions" hidden>
+          <div class="ai-row">
+            <label>モデル <select id="aiModel"><option value="haiku">Haiku</option><option value="sonnet">Sonnet</option></select></label>
+            <label>言語 <select id="aiLanguage"><option>日本語</option><option>English</option></select></label>
+          </div>
+          <label><input id="aiHistory" type="checkbox"> 直近10件の件名を文体の参考として送る</label>
+          <label>カスタム指示（リポジトリ別に端末に保存）<textarea id="aiInstructions" rows="3" maxlength="1500" placeholder="例：件名は50文字以内。必要なら本文に理由を書く"></textarea></label>
+          <div>追加課金を避けるには、Claude 側で利用枠を超えた有料利用を無効にしてください。</div>
+        </div>
         <div id="modalButtons" class="modal-buttons"></div>
       </div>
     </div>
@@ -627,12 +650,13 @@ function showError(err, prefix = '') {
 // Modal (returns the chosen button value, or null when cancelled)
 // ---------------------------------------------------------------------------
 let modalResolve = null;
-function askChoice({ title, message, buttons }) {
+function askChoice({ title, message, buttons, ai = false }) {
   return new Promise((resolve) => {
     if (modalResolve) modalResolve(null);
     modalResolve = resolve;
     $('modalTitle').textContent = title;
     $('modalMessage').textContent = message || '';
+    $('aiOptions').hidden = !ai;
     const box = $('modalButtons');
     box.innerHTML = '';
     let focusBtn = null;
@@ -1234,6 +1258,7 @@ function updateCommitState() {
   else if (!msg.trim()) reason = 'コミットメッセージを入力してください';
 
   const busy = state.busy.has('commit');
+  $('btnGenerate').disabled = busy || state.busy.has('generate') || !hasRepo() || !stagedCount || !!conflictCount || amend || !!operation;
   btn.disabled = busy || Boolean(reason);
   $('commitHint').textContent = busy ? '' : reason;
   $('commitHint').classList.toggle('show', Boolean(reason) && !busy);
@@ -1316,6 +1341,7 @@ async function handleCommit() {
   }
   const input = $('commitMessage');
   const submitted = input.value;
+  state.generationId = null;
   const message = submitted.trim();
   const amend = state.amendMode;
 
@@ -2935,6 +2961,7 @@ init();
   <script src="js/context-menu.js"></script>
   <script src="js/hunk.js"></script>
   <script src="js/stash.js"></script>
+  <script src="js/ai.js"></script>
   <script src="js/branches.js"></script>
   <script src="js/ctxmenu.js"></script>
   <script src="js/history.js"></script>

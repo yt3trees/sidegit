@@ -363,18 +363,13 @@
   function initConventional(ta) {
     const wrap = ta.closest('.commit-input-wrap');
     if (!wrap) return;
-    const bar = document.createElement('div');
-    bar.className = 'cc-bar';
-    bar.innerHTML = `<button type="button" class="cc-toggle" title="Conventional Commits のプレフィックス (feat: など) を挿入">種別 ▾</button>`;
-    // メッセージ欄の右上に重ねて置き、専用の行で縦幅を取らない
-    wrap.appendChild(bar);
     const pop = document.createElement('div');
     pop.className = 'cc-pop';
     pop.hidden = true;
     wrap.appendChild(pop);
-    const toggle = bar.querySelector('.cc-toggle');
+    const toggle = wrap.querySelector('.cc-toggle');
 
-    // 種別が入っているときはボタンを強調する (値そのものはメッセージ先頭に見えている)
+    // プレフィックスが入っているときはボタンを強調する (値そのものはメッセージ先頭に見えている)
     const sync = () => {
       toggle.classList.toggle('on', Boolean(parsePrefix(ta.value)));
     };
@@ -385,7 +380,7 @@
       let types = loadTypes();
       const render = () => {
         pop.innerHTML = `
-          <div class="cc-edit-head">種別の編集 <span class="cc-edit-note">チェックを外すと一覧に出さない</span></div>
+          <div class="cc-edit-head">プレフィックスの編集 <span class="cc-edit-note">チェックを外すと一覧に出さない</span></div>
           <div class="cc-edit-list">${types.length ? types.map((t, i) => `
             <div class="cc-edit-row" data-i="${i}">
               <label class="stash-check" title="ピッカーに表示する"><input type="checkbox" class="cc-vis"${t.hidden ? '' : ' checked'}></label>
@@ -393,9 +388,9 @@
               <button type="button" class="cc-icon" data-act="up" title="上へ"${i === 0 ? ' disabled' : ''}>↑</button>
               <button type="button" class="cc-icon" data-act="down" title="下へ"${i === types.length - 1 ? ' disabled' : ''}>↓</button>
               <button type="button" class="cc-icon danger" data-act="del" title="削除">✕</button>
-            </div>`).join('') : '<div class="cc-edit-note">種別がありません</div>'}</div>
+            </div>`).join('') : '<div class="cc-edit-note">プレフィックスがありません</div>'}</div>
           <div class="cc-scope-row">
-            <input type="text" class="cc-scope cc-new" placeholder="新しい種別 (例: wip)" spellcheck="false" autocomplete="off">
+            <input type="text" class="cc-scope cc-new" placeholder="新しいプレフィックス (例: wip)" spellcheck="false" autocomplete="off">
             <button type="button" class="cc-chip cc-add">追加</button>
           </div>
           <div class="cc-scope-row cc-edit-foot">
@@ -424,7 +419,7 @@
         const add = () => {
           const name = newIn.value.trim().toLowerCase();
           if (!name) return;
-          if (!TYPE_NAME_RE.test(name)) { showToast('種別は英字で始まる英数字・- ・_ で入力してください', 'error'); return; }
+          if (!TYPE_NAME_RE.test(name)) { showToast('プレフィックスは英字で始まる英数字・- ・_ で入力してください', 'error'); return; }
           const hit = types.find((t) => t.name === name);
           if (hit) hit.hidden = false; else types.push({ name, hidden: false });
           commit(); render();
@@ -448,7 +443,7 @@
       const scopes = scopeSuggestions();
       const visible = loadTypes().filter((t) => !t.hidden).map((t) => t.name);
       pop.innerHTML = `
-        <div class="cc-types">${visible.map((t) => `<button type="button" class="cc-chip${p && p.type === t ? ' active' : ''}" data-type="${escapeHtml(t)}">${escapeHtml(t)}</button>`).join('')}<button type="button" class="cc-chip cc-edit" title="種別の追加・非表示・削除・並べ替え">編集…</button></div>
+        <div class="cc-types">${visible.map((t) => `<button type="button" class="cc-chip${p && p.type === t ? ' active' : ''}" data-type="${escapeHtml(t)}">${escapeHtml(t)}</button>`).join('')}<button type="button" class="cc-chip cc-edit" title="プレフィックスの追加・非表示・削除・並べ替え">編集…</button></div>
         <div class="cc-scope-row">
           <input type="text" class="cc-scope" placeholder="スコープ (任意・変更箇所 例: ui)" title="変更した範囲。feat(ui): のように括弧で入る" list="ccScopeList" spellcheck="false" autocomplete="off" value="${escapeHtml(p ? p.scope : '')}">
           <label class="stash-check" title="後方互換を壊す変更。feat!: のように ! が付く"><input type="checkbox" class="cc-bang"${p && p.bang ? ' checked' : ''}> 破壊的変更 (!)</label>
@@ -488,16 +483,18 @@
 
     function closePop(focusMsg) {
       pop.hidden = true;
+      toggle.setAttribute('aria-expanded', 'false');
       document.removeEventListener('mousedown', onOutside, true);
       if (focusMsg) ta.focus();
     }
     function onOutside(e) {
-      if (!bar.contains(e.target) && !pop.contains(e.target)) closePop(false);
+      if (!toggle.contains(e.target) && !pop.contains(e.target)) closePop(false);
     }
     toggle.addEventListener('click', () => {
       if (!pop.hidden) { closePop(false); return; }
       buildPop();
       pop.hidden = false;
+      toggle.setAttribute('aria-expanded', 'true');
       document.addEventListener('mousedown', onOutside, true);
     });
     pop.addEventListener('keydown', (e) => {

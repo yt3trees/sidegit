@@ -155,7 +155,7 @@ pub(crate) async fn run_git_output(repo_path: &str, args: &[&str]) -> Result<(bo
     ))
 }
 
-fn git_command(repo_path: &str, args: &[&str], no_prompt: bool, literal_paths: bool) -> Command {
+pub(crate) fn git_command(repo_path: &str, args: &[&str], no_prompt: bool, literal_paths: bool) -> Command {
     let mut cmd = Command::new("git");
     if no_prompt {
         cmd.env("GIT_TERMINAL_PROMPT", "0");

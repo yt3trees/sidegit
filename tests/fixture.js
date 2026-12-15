@@ -65,6 +65,7 @@ const test = base.extend({
           });
         }
         switch (cmd) {
+          case 'generate_commit_message': return 'fix: 変更を反映';
           case 'get_repo_status': return snapshot;
           case 'worktree_list': return structuredClone({ ...git.wt, base: args.base || 'refs/heads/main' });
           case 'worktree_commits': return [git.wt.trees[1].latest];

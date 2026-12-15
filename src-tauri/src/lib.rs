@@ -1,4 +1,5 @@
 mod git;
+mod ext_ai;
 #[cfg(test)]
 mod git_workflow_tests;
 #[cfg(windows)]
@@ -1666,6 +1667,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            ext_ai::generate_commit_message,
             ext_hunk::hunk_apply,
             get_repo_status,
             ext_search::search_commits,

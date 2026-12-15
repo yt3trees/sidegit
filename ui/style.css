@@ -1059,7 +1059,7 @@ body.is-mini .sidebar {
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 6px 58px 6px 9px;
+  padding: 6px 64px 6px 9px;
   font-family: var(--font-ui);
   font-size: 12.5px;
   line-height: 1.45;
@@ -1072,6 +1072,26 @@ body.is-mini .sidebar {
 .commit-input:focus {
   border-color: var(--blue);
 }
+
+#btnGenerate.busy svg { display: none; }
+#aiOptions:not([hidden]) {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 14px;
+  color: var(--text-muted);
+  font: 12px/1.5 var(--font-ui);
+}
+.ai-row { display: flex; justify-content: space-between; }
+#aiOptions select, #aiInstructions {
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px;
+}
+#aiInstructions { display: block; width: 100%; margin-top: 4px; resize: none; user-select: text; }
+.modal:has(#aiOptions:not([hidden])) { max-height: 95vh; overflow-y: auto; }
 
 .context-menu {
   position: fixed;

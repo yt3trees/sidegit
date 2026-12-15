@@ -95,6 +95,21 @@ impl Repo {
     }
 }
 
+#[test]
+fn ai_reads_only_staged_content() {
+    let repo = Repo::new();
+    let diff = || block_on(crate::ext_ai::staged_diff(repo.path()));
+    assert!(diff().is_err());
+    repo.write("test.txt", "staged\n");
+    repo.git(&["add", "test.txt"]);
+    repo.write("test.txt", "private\n");
+    let text = String::from_utf8(diff().unwrap()).unwrap();
+    assert!(text.contains("+staged") && !text.contains("private"));
+    repo.write("test.txt", &"x".repeat(70000));
+    repo.git(&["add", "test.txt"]);
+    assert!(diff().is_err());
+}
+
 impl Drop for Repo {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
