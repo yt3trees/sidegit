@@ -87,6 +87,26 @@ test('遅延した差分を別の Worktree に表示しない', async ({ page, a
   expect(await app.calls('show_diff_window')).toEqual([]);
 });
 
+test('追加分だけを数え、メインの変更では通知せず、追加分がなくなれば数字を隠す', async ({ page, app }) => {
+  const count = page.locator('#wtCount');
+  const button = page.locator('#btnWorktrees');
+  await expect(count).toHaveText('1');
+  await page.evaluate(() => {
+    git.wt.trees[0].head = 'new-main';
+    git.wt.trees[0].changes = [{ path: 'main.txt', index: '.', work: 'M' }];
+    git.wt.trees[0].branch = 'feature';
+  });
+  await page.locator('#wtRefresh').click();
+  await expect(page.locator('[data-tree="0"]')).toContainText('feature');
+  await expect(button).not.toHaveClass(/updated/);
+  await page.evaluate(() => { git.wt.trees.pop(); });
+  await page.locator('#wtRefresh').click();
+  await expect(count).toBeHidden();
+  await expect(count).toBeEmpty();
+  await expect(button).not.toHaveClass(/updated/);
+  await expect(page.locator('#wtList [data-tree]')).toHaveCount(1);
+});
+
 test('自動更新で他の Worktree の更新を通知', async ({ page, app }) => {
   await page.locator('[data-tree="0"]').click();
   await page.evaluate(() => { git.wt.trees[1].head = 'new'; git.wt.trees[1].latest.subject = 'Updated'; });

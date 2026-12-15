@@ -313,9 +313,20 @@
         <div id="modalMessage" class="modal-message"></div>
         <div id="aiOptions" hidden>
           <div class="ai-row">
-            <label>モデル <select id="aiModel"><option value="haiku">Haiku</option><option value="sonnet">Sonnet</option></select></label>
+            <label>モデル <select id="aiModel">
+              <option value="default">Default（CLI 標準）</option>
+              <option value="haiku">Haiku</option>
+              <option value="sonnet">Sonnet</option>
+              <option value="opus">Opus</option>
+              <option value="custom">カスタム ID</option>
+            </select></label>
             <label>言語 <select id="aiLanguage"><option>日本語</option><option>English</option></select></label>
           </div>
+          <label id="aiCustomRow" hidden>モデル ID
+            <input id="aiCustomModel" type="text" maxlength="128" spellcheck="false" autocomplete="off" placeholder="claude-…" aria-describedby="aiCustomHint">
+            <span id="aiCustomHint">claude- で始まるモデル ID を入力してください。</span>
+          </label>
+          <div id="aiLastModel" hidden></div>
           <label><input id="aiHistory" type="checkbox"> 直近10件の件名を文体の参考として送る</label>
           <label>カスタム指示（リポジトリ別に端末に保存）<textarea id="aiInstructions" rows="3" maxlength="1500" placeholder="例：件名は50文字以内。必要なら本文に理由を書く"></textarea></label>
           <div>追加課金を避けるには、Claude 側で利用枠を超えた有料利用を無効にしてください。</div>

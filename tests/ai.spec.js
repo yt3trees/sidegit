@@ -40,11 +40,38 @@ test('生成の同意と設定、種別、手動コミット', async ({ page, ap
   await page.locator('#modalButtons .primary').click();
   await expect(page.locator('#commitMessage')).toHaveValue('feat(ui): 変更を反映');
   expect(await app.calls(cmd)).toEqual([{ cmd, repoPath: '/alpha', options: {
-    model: 'haiku', language: '日本語', history: false, instructions: '件名のみ', prefix: 'feat(ui):',
+    model: 'default', language: '日本語', history: false, instructions: '件名のみ', prefix: 'feat(ui):',
   }}]);
   expect(await app.calls('commit_changes')).toEqual([]);
+  await expect(page.locator('#toastMsg')).toContainText('claude-test-1');
   await page.locator('#btnGenerate').click();
+  await expect(page.locator('#aiLastModel')).toContainText('claude-test-1');
   await expect(page.locator('#aiInstructions')).toHaveValue('件名のみ');
+});
+
+test('カスタム ID を検証して復元し、実際の複数モデルを表示する', async ({ page, app }) => {
+  await open(page);
+  await page.evaluate(() => { git.models = ['claude-a', 'claude-b']; });
+  const model = page.locator('#aiModel');
+  const custom = page.locator('#aiCustomModel');
+  const generate = page.locator('#modalButtons .primary');
+  await model.selectOption('custom');
+  await expect(generate).toBeDisabled();
+  await custom.fill('--help');
+  await expect(generate).toBeDisabled();
+  await custom.fill('claude-test-2');
+  await generate.click();
+  await expect(page.locator('#toastMsg')).toContainText('claude-a、claude-b');
+  expect((await app.calls(cmd))[0].options.model).toBe('claude-test-2');
+  await page.locator('#btnGenerate').click();
+  await expect(model).toHaveValue('custom');
+  await expect(custom).toHaveValue('claude-test-2');
+  await model.selectOption('opus');
+  await expect(custom).toBeHidden();
+  await page.evaluate(() => { git.models = []; });
+  await generate.click();
+  await expect(page.locator('#toastMsg')).toContainText('不明');
+  expect((await app.calls(cmd))[1].options.model).toBe('opus');
 });
 
 for (const scenario of ['入力', '切替', '失敗']) {

@@ -64,9 +64,10 @@
   };
 
   function badge() {
-    $('wtCount').hidden = !data;
-    $('wtCount').textContent = data ? data.trees.length : '';
-    trigger.title = 'Worktree 一覧・追加・削除' + (data ? '（' + data.trees.length + ' 件）' : '') +
+    const count = data?.trees.filter(t => !t.primary).length ?? 0;
+    $('wtCount').hidden = count === 0;
+    $('wtCount').textContent = count ? String(count) : '';
+    trigger.title = 'Worktree 一覧・追加・削除' + (data ? '（追加分 ' + count + ' 件）' : '') +
       (unread.size ? ' · 更新あり ' + unread.size + ' 件' : '');
     trigger.classList.toggle('updated', unread.size > 0);
   }
@@ -81,6 +82,7 @@
       const prev = data;
       if (prev) {
         for (const t of next.trees) {
+          if (t.primary) continue;
           const old = prev.trees.find(o => o.path === t.path);
           if (!old || t.head !== old.head || JSON.stringify(t.changes) !== JSON.stringify(old.changes)) unread.add(t.path);
         }

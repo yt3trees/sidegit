@@ -1081,8 +1081,10 @@ body.is-mini .sidebar {
   color: var(--text-muted);
   font: 12px/1.5 var(--font-ui);
 }
-.ai-row { display: flex; justify-content: space-between; }
-#aiOptions select, #aiInstructions {
+.ai-row { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ai-row label { display: grid; gap: 4px; flex: 1 0 auto; }
+#aiLastModel { overflow-wrap: anywhere; user-select: text; }
+#aiOptions select, #aiInstructions, #aiCustomModel {
   background: var(--bg);
   color: var(--text);
   font: inherit;
@@ -1090,7 +1092,8 @@ body.is-mini .sidebar {
   border-radius: 4px;
   padding: 4px;
 }
-#aiInstructions { display: block; width: 100%; margin-top: 4px; resize: none; user-select: text; }
+#aiInstructions, #aiCustomModel { display: block; width: 100%; margin-top: 4px; resize: none; user-select: text; }
+#aiCustomModel[aria-invalid="true"] { border-color: var(--red); }
 .modal:has(#aiOptions:not([hidden])) { max-height: 95vh; overflow-y: auto; }
 
 .context-menu {
