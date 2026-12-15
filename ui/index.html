@@ -220,12 +220,17 @@
           <button id="wtAdd">＋ 追加</button><button id="wtRefresh" title="一覧を更新">↻</button><button id="wtClose" title="閉じる">×</button>
         </div>
         <label class="wt-bar">比較元<select id="wtBase"></select></label>
+        <details id="wtOverlap" hidden><summary></summary><div></div></details>
         <div id="wtList"></div>
         <div id="wtDetail"></div>
       </aside>
       <aside class="sidebar" id="sidebar">
         <!-- Commit Box -->
         <section class="panel commit-panel" id="commitPanel">
+          <div id="splitPlan" class="amend-banner" hidden>
+            <button type="button" id="splitNext" class="amend-cancel"></button>
+            <button type="button" id="splitClear" class="amend-cancel" aria-label="分割案を閉じる">×</button>
+          </div>
           <div id="amendBanner" class="amend-banner" hidden>
             <span>直前のコミットを修正中 (amend)</span>
             <button id="btnCancelAmend" class="amend-cancel" type="button" title="通常コミットに戻す">キャンセル</button>
@@ -300,6 +305,7 @@
     <!-- Toast Notification -->
     <div id="toast" class="toast" role="status" aria-live="polite">
       <span id="toastMsg" class="toast-msg"></span>
+      <button id="toastUndo" type="button" hidden>Undo</button>
       <div class="toast-actions">
         <button id="toastCopy" class="toast-btn" type="button">コピー</button>
         <button id="toastClose" class="toast-btn" type="button" aria-label="閉じる">×</button>
@@ -335,6 +341,7 @@
             <span id="aiCustomHint">claude- で始まるモデル ID を入力してください。</span>
           </label>
           <div id="aiLastModel" hidden></div>
+          <label id="splitOption" hidden><input id="aiSplit" type="checkbox"> ファイル別にコミット分割を提案（全対象のパスも送信）</label>
           <label><input id="aiHistory" type="checkbox"> 直近10件の件名を文体の参考として送る</label>
           <label>カスタム指示（リポジトリ別に端末に保存）<textarea id="aiInstructions" rows="3" maxlength="1500" placeholder="例：件名は50文字以内。必要なら本文に理由を書く"></textarea></label>
           <div>追加課金を避けるには、Claude 側で利用枠を超えた有料利用を無効にしてください。</div>
@@ -644,20 +651,25 @@ async function runBusy(key, btn, fn) {
 // ---------------------------------------------------------------------------
 let toastTimer = null;
 let toastDetail = '';
-function showToast(msg, type = 'info', detail = '') {
+function showToast(msg, type = 'info', detail = '', undo = null) {
+  const action = $('toastUndo');
+  action.hidden = !undo;
+  action.onclick = undo;
   const el = $('toast');
   $('toastMsg').textContent = msg;
   toastDetail = detail || msg;
   el.className = `toast show ${type}`;
   clearTimeout(toastTimer);
   if (type !== 'error') {
-    toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+    toastTimer = setTimeout(hideToast, undo ? 10000 : 2800);
   }
 }
 
 function hideToast() {
   clearTimeout(toastTimer);
   $('toast').classList.remove('show');
+  $('toastUndo').hidden = true;
+  $('toastUndo').onclick = null;
 }
 
 function showError(err, prefix = '') {
@@ -844,6 +856,7 @@ async function removeRepoByPath(path) {
 
 const drafts = new Map();
 async function selectRepo(path) {
+  if (!$('toastUndo').hidden) hideToast();
   const version = ++state.repoVersion;
   ++refreshSeq;
   // OS のドロップ通知は確認画面を開いていても届く。選択前の操作は引き継がない。
@@ -1267,6 +1280,7 @@ function updateCommitState() {
   const amend = state.amendMode;
   $('amendBanner').hidden = !amend;
   const stagedCount = stagedChanges().length;
+  window.SideGit?.syncSplitPlan?.(stagedCount);
   const conflictCount = state.status ? state.status.changes.filter((c) => c.workStatus === '!').length : 0;
   const operation = state.status && state.status.operation;
   const btn = $('btnCommit');
@@ -1307,12 +1321,12 @@ async function enterAmendMode() {
   input.select();
 }
 
-async function undoLastCommit() {
+async function undoLastCommit(receipt = null) {
   if (!hasRepo()) return;
   const repo = state.currentRepo;
   const version = state.repoVersion;
   try {
-    const info = await invoke('undo_commit_info', { repoPath: repo });
+    const info = receipt ? { hasParent: true } : await invoke('undo_commit_info', { repoPath: repo });
     if (version !== state.repoVersion) return;
     if (!info.hasParent) {
       showToast('最初のコミットは取り消せません (親コミットがありません)', 'error');
@@ -1329,10 +1343,15 @@ async function undoLastCommit() {
       });
       if (choice !== 'undo' || version !== state.repoVersion) return;
     }
-    const message = await invoke('undo_last_commit', { repoPath: repo });
+    const message = receipt
+      ? await invoke('undo_recent_commit', { repoPath: repo, receipt })
+      : await invoke('undo_last_commit', { repoPath: repo });
     if (version !== state.repoVersion) return;
     const input = $('commitMessage');
-    if (!input.value.trim() && message) input.value = message;
+    if (!input.value.trim() && message) {
+      input.value = message;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
     state.amendMode = false;
     state.commitFilesCache.clear();
     state.commitDetailCache.clear();
@@ -1365,18 +1384,27 @@ async function handleCommit() {
   const amend = state.amendMode;
 
   const repo = state.currentRepo;
+  const version = state.repoVersion;
+  if (!$('toastUndo').hidden) hideToast();
   await runBusy('commit', $('btnCommit'), async () => {
     try {
-      await invoke('commit_changes', { repoPath: repo, message, amend });
+      const receipt = await invoke('commit_changes', { repoPath: repo, message, amend });
       // Git の完了を待つ間に入力・保存された次の下書きは残す。
       if (drafts.get(repo) === submitted) drafts.delete(repo);
-      if (repo !== state.currentRepo) return;
+      if (version !== state.repoVersion) return;
       if (input.value === submitted) input.value = '';
       state.amendMode = false;
       state.commitFilesCache.clear();
       state.commitDetailCache.clear();
       await refreshAll(true);
-      showToast(amend ? 'コミットを修正しました' : 'コミットしました', 'success');
+      if (version !== state.repoVersion) return;
+      if (!amend && receipt?.head && !state.busy.has('push')) {
+        showToast('コミットしました · ' + receipt.head.slice(0, 8), 'success', '', () => {
+          hideToast();
+          if (version !== state.repoVersion || state.busy.has('push')) return;
+          runBusy('commit', $('btnCommit'), () => undoLastCommit(receipt));
+        });
+      } else showToast(amend ? 'コミットを修正しました' : 'コミットしました', 'success');
     } catch (err) {
       showError(err, 'コミットできませんでした');
     }
@@ -2028,6 +2056,8 @@ async function restoreDockState() {
 // Push / Pull / Fetch
 // ---------------------------------------------------------------------------
 async function handlePush() {
+  if (!$('toastUndo').hidden) hideToast();
+  if (state.busy.has('commit')) return;
   if (!hasRepo()) return;
   const repo = state.currentRepo;
   await runBusy('push', $('btnPush'), async () => {

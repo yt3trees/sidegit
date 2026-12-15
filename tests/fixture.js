@@ -66,7 +66,7 @@ const test = base.extend({
         }
         switch (cmd) {
           case 'preview_commit_message': return { previewId: [1], bytes: 2048, summary: git.preview };
-          case 'generate_commit_message': return { message: 'fix: 変更を反映', models: git.models ?? ['claude-test-1'], summary: git.summary };
+          case 'generate_commit_message': return { groups: git.groups, branch: status.branch, message: 'fix: 変更を反映', models: git.models ?? ['claude-test-1'], summary: git.summary };
           case 'get_repo_status': return snapshot;
           case 'worktree_list': return structuredClone({ ...git.wt, base: args.base || 'refs/heads/main' });
           case 'worktree_commits': return [git.wt.trees[1].latest];
@@ -120,7 +120,22 @@ const test = base.extend({
             }
             break;
           case 'discard_file': status.changes = status.changes.filter(f => f.path !== args.filePath); break;
-          case 'commit_changes': status.changes = status.changes.filter(f => f.indexStatus === '.'); break;
+          case 'continue_split':
+            for (const file of status.changes) {
+              if (!args.selected.flat().includes(file.path)) continue;
+              file.indexStatus = 'M';
+              file.workStatus = '.';
+            }
+            break;
+          case 'apply_split':
+            for (const file of status.changes) {
+              if (args.selected.flat().includes(file.path)) continue;
+              file.indexStatus = '.';
+              file.workStatus = 'M';
+            }
+            return 'snapshot';
+          case 'undo_recent_commit': return 'original message';
+          case 'commit_changes': status.changes = status.changes.filter(f => f.indexStatus === '.'); return git.receipt;
           case 'get_commit_detail': return { subject: '前の件名', body: '本文' };
           case 'get_file_commit_diff':
           case 'get_commit_file_diff':

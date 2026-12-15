@@ -654,8 +654,8 @@ async fn discard_file(
 }
 
 #[tauri::command]
-async fn commit_changes(repo_path: String, message: String, amend: Option<bool>) -> Result<String, String> {
-    git::commit_changes(&repo_path, &message, amend.unwrap_or(false)).await
+async fn commit_changes(repo_path: String, message: String, amend: Option<bool>) -> Result<Option<ext_stash::Receipt>, String> {
+    ext_stash::commit_with_receipt(&repo_path, &message, amend.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -1667,6 +1667,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            ext_ai::apply_split,
+            ext_ai::continue_split,
             ext_ai::preview_commit_message,
             ext_ai::generate_commit_message,
             ext_hunk::hunk_apply,
@@ -1686,6 +1688,7 @@ pub fn run() {
             ext_stash::stash_pop,
             ext_stash::stash_apply,
             ext_stash::stash_drop,
+            ext_stash::undo_recent_commit,
             ext_stash::undo_commit_info,
             ext_stash::undo_last_commit,
             get_commit_detail,
@@ -1750,6 +1753,8 @@ pub fn run() {
             ext_logview::lv_get_log,
             ext_logview::lv_compare,
             ext_logview::lv_compare_file_diff,
+            ext_logview::lv_revision_files,
+            ext_logview::lv_revision_diff,
             ext_logview::lv_merge,
             ext_logview::lv_merge_abort,
             ext_logview::lv_rebase,

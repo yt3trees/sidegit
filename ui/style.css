@@ -2025,6 +2025,29 @@ body.is-mini .sidebar {
   color: #7ee787;
 }
 
+#toastUndo {
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  padding: 2px 9px;
+  cursor: pointer;
+}
+#toastUndo:hover { background: #7ee78722; }
+#modalMessage:has(.split-group) { max-height: 53vh; overflow: auto; }
+.split-group {
+  display: block;
+  white-space: normal;
+  padding: 8px;
+  margin-top: 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  cursor: pointer;
+  color: var(--text);
+}
+.split-group:has(:checked) { border-color: var(--blue); background: var(--surface-active); }
+.split-group small { display: block; margin: 3px 0 0 20px; color: var(--text-muted); white-space: pre-wrap; }
+
 /* Modal */
 .modal-backdrop {
   position: fixed;

@@ -579,6 +579,82 @@ fn search_limit_does_not_hide_the_last_page_or_duplicate_hash_hits() {
 }
 
 #[test]
+fn recent_undo_checks_branch_head_and_remote_and_keeps_edits() {
+    use ext_stash::{commit_with_receipt, undo_recent_commit};
+    let r = Repo::seeded();
+    let commit = |body: &str| {
+        r.write("note.txt", body);
+        r.git(&["add", "note.txt"]);
+        block_on(commit_with_receipt(r.path(), body, false))
+            .unwrap()
+            .unwrap()
+    };
+    let undo = |receipt| block_on(undo_recent_commit(r.path().into(), receipt));
+    let first = commit("first");
+    let other = commit("second");
+    assert!(undo(first).is_err());
+    r.git(&["checkout", "-qb", "other"]);
+    assert!(undo(other).is_err());
+    r.git(&["checkout", "-q", "main"]);
+    let pushed = commit("pushed");
+    r.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    assert!(undo(pushed).is_err());
+    let last = commit("last");
+    r.write("note.txt", "later");
+    assert_eq!(undo(last).unwrap(), "last");
+    assert_eq!(r.git(&["show", "HEAD:note.txt"]), "pushed");
+    assert_eq!(r.git(&["show", ":note.txt"]), "last");
+    assert_eq!(r.read("note.txt"), "later");
+}
+
+#[test]
+fn split_keeps_exact_staged_version_and_rejects_stale_or_partial_omissions() {
+    use crate::ext_ai::{apply_split, staged_diff};
+    let r = Repo::seeded();
+    r.write("note.txt", "first");
+    r.write("file[1].md", "second");
+    r.git(&["add", "."]);
+    let id = block_on(staged_diff(r.path())).unwrap().preview_id();
+    let choose = |file: &str| {
+        block_on(apply_split(
+            r.path().into(),
+            id,
+            "main".into(),
+            vec![vec![file.into()]],
+        ))
+    };
+    r.write("note.txt", "later");
+    assert!(choose("file[1].md").is_err());
+    assert_eq!(r.git(&["show", ":note.txt"]), "first");
+    let tree = choose("note.txt").unwrap();
+    assert_eq!(r.git(&["diff", "--cached", "--name-only"]), "note.txt");
+    assert_eq!(r.git(&["show", ":note.txt"]), "first");
+    assert_eq!(r.read("note.txt"), "later");
+    assert_eq!(r.read("file[1].md"), "second");
+    r.git(&["add", "."]);
+    assert!(choose("note.txt").is_err());
+    let next = || {
+        block_on(crate::ext_ai::continue_split(
+            r.path().into(),
+            "main".into(),
+            tree.clone(),
+            vec![vec!["file[1].md".into()]],
+        ))
+    };
+    assert!(next().is_err());
+    r.git(&["reset", "-q", "--", "file[1].md"]);
+    r.git(&["commit", "-qm", "first"]);
+    r.write("file[1].md", "modified");
+    assert!(next().is_err());
+    r.write("file[1].md", "second");
+    next().unwrap();
+    assert_eq!(r.git(&["show", ":file[1].md"]), "second");
+    r.commit("file[1].md", "other", "intervening change");
+    r.write("file[1].md", "second");
+    assert!(next().is_err());
+}
+
+#[test]
 fn worktree_review_and_safe_removal() {
     use crate::ext_worktrees::*;
     let repo = Repo::seeded();
@@ -633,6 +709,13 @@ fn worktree_review_and_safe_removal() {
     let new = PathBuf::from(&path).join("new [1].txt");
     fs::write(&new, "new\n").unwrap();
     let overview = block_on(worktree_list(root.clone(), String::new())).unwrap();
+    assert!(overview.overlaps.is_empty());
+    repo.write("note.txt", "overlap\n");
+    let overlap = block_on(worktree_list(root.clone(), String::new())).unwrap();
+    assert_eq!(overlap.overlaps.len(), 1);
+    assert_eq!(overlap.overlaps[0].path, "note.txt");
+    assert!(overlap.overlaps[0].nearby);
+    repo.write("note.txt", "original\n");
     assert_eq!(overview.trees.len(), 2);
     assert_eq!(overview.trees[1].changes.len(), 2);
     assert_eq!(
