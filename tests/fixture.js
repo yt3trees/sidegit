@@ -66,6 +66,13 @@ const test = base.extend({
         }
         switch (cmd) {
           case 'get_repo_status': return snapshot;
+          case 'worktree_list': return structuredClone({ ...git.wt, base: args.base || 'refs/heads/main' });
+          case 'worktree_commits': return [git.wt.trees[1].latest];
+          case 'worktree_compare': return { start: '00abc123', files: git.wt.trees[1].changes };
+          case 'worktree_code':
+          case 'worktree_remove':
+          case 'worktree_add': break;
+          case 'worktree_diff': return { title: args.filePath, hunks: [] };
           case 'get_commit_log': return [{
             hash: 'ab12345678', shortHash: 'ab12345', subject: '前の件名', author: 'dev',
             timestamp: 1700000000, refs: [{ label: status.branch, kind: 'head' }],

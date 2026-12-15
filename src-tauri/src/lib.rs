@@ -10,6 +10,7 @@ mod ext_ctxmenu;
 mod ext_history;
 mod ext_search;
 mod ext_dashboard;
+mod ext_worktrees;
 mod ext_logview;
 
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
@@ -1698,6 +1699,13 @@ pub fn run() {
             get_commit_file_diff,
             show_diff_window,
             ext_dashboard::get_repos_summary,
+            ext_worktrees::worktree_list,
+            ext_worktrees::worktree_commits,
+            ext_worktrees::worktree_compare,
+            ext_worktrees::worktree_diff,
+            ext_worktrees::worktree_add,
+            ext_worktrees::worktree_remove,
+            ext_worktrees::worktree_code,
             ext_dashboard::set_tray_summary,
             ext_dashboard::notify_new_commits,
             hide_diff_window,

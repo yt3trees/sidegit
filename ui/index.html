@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="css/hunk.css">
 <link rel="stylesheet" href="css/stash.css">
 <link rel="stylesheet" href="css/branches.css">
+<link rel="stylesheet" href="css/worktrees.css">
 <link rel="stylesheet" href="css/ctxmenu.css">
 <link rel="stylesheet" href="css/history.css">
 <link rel="stylesheet" href="css/search.css">
@@ -171,6 +172,14 @@
           <div id="branchList" class="branch-list"></div>
         </div>
       </div>
+      <button type="button" class="btn-subtle" id="btnWorktrees" title="Worktree 一覧・追加・削除" aria-label="Worktree 一覧・追加・削除" aria-controls="worktrees" aria-expanded="false">
+        <svg class="codicon" viewBox="0 -1 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+          <rect x="7" y="1" width="6" height="4" rx="1"/>
+          <path d="M10 5v3M4.5 10.5V8h11v2.5"/>
+          <path d="M1 11h3l1 1h3v5H1zM12 11h3l1 1h3v5h-7z"/>
+        </svg>
+        <span id="wtCount" hidden></span>
+      </button>
       <div class="sync-btns">
         <button id="btnFetch" class="btn-subtle fetch-btn" type="button" title="git fetch (リモートの最新状態を取得)">
           <span class="spinner"></span>
@@ -206,6 +215,14 @@
     <div id="transfers"></div>
     <!-- Main Split Workspace -->
     <div class="workspace">
+      <aside class="sidebar" id="worktrees" aria-label="Worktrees" hidden>
+        <div class="wt-bar"><strong>Worktrees</strong>
+          <button id="wtAdd">＋ 追加</button><button id="wtRefresh" title="一覧を更新">↻</button><button id="wtClose" title="閉じる">×</button>
+        </div>
+        <label class="wt-bar">比較元<select id="wtBase"></select></label>
+        <div id="wtList"></div>
+        <div id="wtDetail"></div>
+      </aside>
       <aside class="sidebar" id="sidebar">
         <!-- Commit Box -->
         <section class="panel commit-panel" id="commitPanel">
@@ -792,6 +809,7 @@ async function selectRepo(path) {
   window.SideGit?.cancelPrompt?.();
   if (state.currentRepo) drafts.set(state.currentRepo, $('commitMessage').value);
   state.currentRepo = path;
+  window.SideGit.worktreeReset?.();
   $('commitMessage').value = drafts.get(path) || '';
   closeAllPopovers();
   closePalette();
@@ -967,6 +985,7 @@ function renderHeader() {
   const s = state.status;
   const branch = s ? s.branch : !hasRepo() ? '未選択' : state.statusError ? '取得失敗' : '読み込み中…';
   $('btnBranchPicker').disabled = !s;
+  $('btnWorktrees').disabled = !hasRepo();
   for (const op of ['pull', 'fetch']) {
     const btn = $(op === 'pull' ? 'btnPull' : 'btnFetch');
     setBusy(btn, state.busy.has(op + ':' + state.currentRepo));
@@ -2807,6 +2826,7 @@ function bindEvents() {
       else if (state.branchMenuOpen) { closeBranchPopover(); $('btnBranchPicker').focus(); }
       else if ($('toast').classList.contains('show') && $('toast').classList.contains('error')) hideToast();
       else if (state.isExpanded) setExpanded(false);
+      else if (!$('worktrees').hidden) $('wtClose').click();
       else if (!state.isDocked && !(e.target && /^(INPUT|TEXTAREA)$/.test(e.target.tagName))) setDocked(true);
       return;
     }
@@ -2823,7 +2843,8 @@ function bindEvents() {
       openLogWindow();
     } else if (e.key === 'F5') {
       e.preventDefault();
-      refreshAll();
+      if (!$('worktrees').hidden) $('wtRefresh').click();
+      else refreshAll();
     } else if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && state.selectedDiffKey) {
       e.preventDefault();
       navigateDiff(e.key === 'ArrowDown' ? 1 : -1);
@@ -2919,5 +2940,6 @@ init();
   <script src="js/history.js"></script>
   <script src="js/search.js"></script>
   <script src="js/dashboard.js"></script>
+  <script src="js/worktrees.js"></script>
 </body>
 </html>

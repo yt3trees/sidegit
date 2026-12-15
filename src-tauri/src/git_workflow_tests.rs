@@ -526,3 +526,115 @@ fn search_limit_does_not_hide_the_last_page_or_duplicate_hash_hits() {
     assert_eq!(by_hash.hits.len(), 1);
     assert_eq!(by_hash.hits[0].hash, hash);
 }
+
+#[test]
+fn worktree_review_and_safe_removal() {
+    use crate::ext_worktrees::*;
+    let repo = Repo::seeded();
+    let root = repo.path().to_owned();
+    let path = repo.0.join("AI 作業").to_string_lossy().replace('\\', "/");
+    let base = "refs/heads/main".to_owned();
+    let branch = "codex/test".to_owned();
+    block_on(worktree_add(
+        root.clone(),
+        path.clone(),
+        branch.clone(),
+        base.clone(),
+        false,
+    ))
+    .unwrap();
+    let path = block_on(worktree_list(root.clone(), base.clone()))
+        .unwrap()
+        .trees[1]
+        .path
+        .clone();
+    let commit = |args: &[&str]| {
+        let mut args_here = vec!["-C", &path];
+        args_here.extend_from_slice(args);
+        repo.git(&args_here)
+    };
+    let note = PathBuf::from(&path).join("note.txt");
+    fs::write(&note, "updated\n").unwrap();
+    commit(&["commit", "-qam", "AI change"]);
+    let fork = repo.git(&["rev-parse", "HEAD"]);
+    repo.commit("main-only.txt", "main\n", "advance main independently");
+    let head = commit(&["rev-parse", "HEAD"]);
+    let remove = || {
+        block_on(worktree_remove(
+            root.clone(),
+            path.clone(),
+            head.clone(),
+            branch.clone(),
+        ))
+    };
+    fs::write(&note, "updated\nadded\n").unwrap();
+    let new = PathBuf::from(&path).join("new [1].txt");
+    fs::write(&new, "new\n").unwrap();
+    let overview = block_on(worktree_list(root.clone(), String::new())).unwrap();
+    assert_eq!(overview.trees.len(), 2);
+    assert_eq!(overview.trees[1].changes.len(), 2);
+    assert_eq!(
+        block_on(worktree_commits(path.clone(), base.clone(), 0))
+            .unwrap()
+            .len(),
+        1
+    );
+    let result = block_on(worktree_compare(path.clone(), base.clone())).unwrap();
+    assert_eq!(result.start, fork);
+    assert!(result.files.iter().all(|f| f.path != "main-only.txt"));
+    assert_eq!(result.files.len(), 2);
+    let diff = block_on(worktree_diff(path.clone(), result.start, "note.txt".into())).unwrap();
+    assert_eq!((diff.additions, diff.deletions), (2, 1));
+    assert!(remove().is_err());
+    commit(&["restore", "note.txt"]);
+    fs::remove_file(new).unwrap();
+    assert!(block_on(worktree_remove(
+        path.clone(),
+        path.clone(),
+        head.clone(),
+        branch.clone()
+    ))
+    .is_err());
+    remove().unwrap();
+    assert_eq!(repo.git(&["rev-parse", &branch]), head);
+    block_on(worktree_add(root, path, branch, base, true)).unwrap();
+}
+
+#[test]
+fn worktree_protects_unreferenced_head_and_ignored_files() {
+    use crate::ext_worktrees::worktree_remove;
+    let repo = Repo::seeded();
+    repo.git(&["worktree", "add", "--detach", "detached"]);
+    let path = block_on(crate::ext_worktrees::worktree_list(
+        repo.path().into(),
+        String::new(),
+    ))
+    .unwrap()
+    .trees[1]
+        .path
+        .clone();
+    repo.git(&[
+        "-C",
+        "detached",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "detached",
+    ]);
+    let head = repo.git(&["-C", "detached", "rev-parse", "HEAD"]);
+    let remove = || {
+        block_on(worktree_remove(
+            repo.path().into(),
+            path.clone(),
+            head.clone(),
+            String::new(),
+        ))
+    };
+    assert!(remove().unwrap_err().contains("Detached HEAD"));
+    repo.git(&["branch", "saved", &head]);
+    fs::create_dir_all(repo.0.join(".git/info")).unwrap();
+    repo.write(".git/info/exclude", "ignored.txt\n");
+    repo.write("detached/ignored.txt", "keep");
+    assert!(remove().unwrap_err().contains("ignore"));
+    assert_eq!(repo.read("detached/ignored.txt"), "keep");
+}
