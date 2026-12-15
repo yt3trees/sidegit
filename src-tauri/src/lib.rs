@@ -1086,6 +1086,14 @@ async fn pick_repo_folder(app: AppHandle, window: WebviewWindow) -> Result<Optio
     rx.await.map_err(|e| e.to_string())
 }
 
+#[cfg(windows)]
+fn explorer_folder_command(path: &str) -> std::process::Command {
+    // git worktree list は Windows でも / 区切り。Explorer には通常の Windows パスを渡す。
+    let mut command = std::process::Command::new("explorer.exe");
+    command.arg(path.replace('/', "\\"));
+    command
+}
+
 #[tauri::command]
 fn open_in_explorer(path: String) -> Result<(), String> {
     // explorer にファイルを渡すと実行されてしまうため、フォルダだけを受け付ける
@@ -1094,8 +1102,7 @@ fn open_in_explorer(path: String) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        std::process::Command::new("explorer")
-            .arg(&path)
+        explorer_folder_command(&path)
             .spawn()
             .map_err(|e| e.to_string())?;
     }

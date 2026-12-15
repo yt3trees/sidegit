@@ -554,6 +554,17 @@ fn worktree_review_and_safe_removal() {
         repo.git(&args_here)
     };
     let note = PathBuf::from(&path).join("note.txt");
+    #[cfg(windows)]
+    {
+        let command = crate::explorer_folder_command(&path);
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args.len(), 1);
+        assert!(!args[0].to_string_lossy().contains('/'));
+        assert_eq!(
+            fs::canonicalize(args[0]).unwrap(),
+            fs::canonicalize(&path).unwrap()
+        );
+    }
     fs::write(&note, "updated\n").unwrap();
     commit(&["commit", "-qam", "AI change"]);
     let fork = repo.git(&["rev-parse", "HEAD"]);
