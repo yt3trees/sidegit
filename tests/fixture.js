@@ -32,9 +32,12 @@ const test = base.extend({
       let diffOpen = false;
       const stashes = { '/alpha': [], '/beta': [] };
       const listeners = new Map();
+      const dockStartup = sessionStorage.getItem('dockStartup');
+      let dockQueries = 0;
       // ウィンドウ間通知も本番と同じ登録先へ届ける。UI の関数は直接呼び出さない。
       const event = {
         async listen(name, callback) {
+          if (name === 'dock-restored' && dockStartup === 'listen-error') throw new Error(name);
           if (!listeners.has(name)) listeners.set(name, new Set());
           const handlers = listeners.get(name);
           handlers.add(callback);
@@ -115,7 +118,9 @@ const test = base.extend({
           case 'get_working_diff': return { title: args.filePath, hunks: [] };
           case 'get_autostart': return false;
           case 'pick_repo_folder': return git.folder || null;
-          case 'get_dock_state': return { docked: false };
+          case 'get_dock_state':
+            if (dockStartup === 'late' && ++dockQueries === 1) return { docked: false };
+            return { docked: !!dockStartup, edge: 'right' };
           case 'set_window_docked': return args.edge || 'right';
           case 'toggle_diff_window': diffOpen = !diffOpen; return diffOpen;
           case 'show_diff_window':

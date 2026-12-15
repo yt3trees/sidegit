@@ -1,5 +1,18 @@
 const { test, expect } = require('./fixture');
 
+for (const [scenario, reason] of [['listen-error', '通知登録失敗'], ['late', '初回の状態取得後に収納']]) {
+  test(`起動時に右端のタブを復元できる（${reason}）`, async ({ page, app }) => {
+    await page.evaluate(value => sessionStorage.setItem('dockStartup', value), scenario);
+    await page.setViewportSize({ width: 46, height: 168 });
+    await page.reload();
+    await expect(page.locator('#dockHandle')).toBeVisible();
+    await expect(page.locator('.app')).toBeHidden();
+    await page.locator('#dockHandle').click();
+    await expect(page.locator('body')).not.toHaveClass(/is-docked/);
+    expect((await app.calls('set_window_docked')).map(c => c.docked)).toEqual([false]);
+  });
+}
+
 // OS 側のウィンドウ位置は検証できないので、表示と Tauri への要求が一致するかを見る。
 test('最前面固定を解除して再起動すると設定を復元し、再度固定できる', async ({ page, app }) => {
   const pin = page.locator('#btnPin');
