@@ -37,6 +37,103 @@ pub struct Overview {
     pub trees: Vec<Tree>,
     refs: Vec<String>,
     base: String,
+    pub overlaps: Vec<Overlap>,
+}
+
+#[derive(Serialize)]
+pub struct Overlap {
+    pub path: String,
+    trees: Vec<usize>,
+    pub nearby: bool,
+    start: Option<String>,
+}
+
+// Compare old-side line numbers in a common ancestor, even across different HEADs.
+fn ranges(patch: &str) -> Vec<(u64, u64)> {
+    patch
+        .lines()
+        .filter_map(|line| {
+            let old = line.strip_prefix("@@ -")?.split_whitespace().next()?;
+            let (line, count) = old.split_once(',').unwrap_or((old, "1"));
+            let first: u64 = line.parse().ok()?;
+            let count: u64 = count.parse().ok()?;
+            Some((first, first.saturating_add(count.saturating_sub(1))))
+        })
+        .collect()
+}
+
+async fn overlaps(repo: &str, trees: &[Tree]) -> Vec<Overlap> {
+    let mut files = std::collections::BTreeMap::<&str, Vec<usize>>::new();
+    for (i, tree) in trees.iter().enumerate() {
+        if tree.unavailable || tree.error.is_some() {
+            continue;
+        }
+        for change in &tree.changes {
+            files.entry(&change.path).or_default().push(i);
+        }
+    }
+    let mut result = Vec::new();
+    let mut budget = 24;
+    for (path, ids) in files.into_iter().filter(|(_, ids)| ids.len() > 1) {
+        let mut item = Overlap {
+            path: path.into(),
+            trees: ids,
+            nearby: false,
+            start: None,
+        };
+        // Bound the number of Git processes during background polling.
+        if budget >= item.trees.len() {
+            budget -= item.trees.len();
+            let mut args = vec!["merge-base", "--octopus"];
+            args.extend(item.trees.iter().map(|&i| trees[i].head.as_str()));
+            if let Ok(base) = run_git(repo, &args).await {
+                let start = base.trim();
+                let mut seen: Vec<(u64, u64)> = Vec::new();
+                for &i in &item.trees {
+                    let Ok(patch) = run_git(
+                        &trees[i].path,
+                        &[
+                            "diff",
+                            "--no-ext-diff",
+                            "--no-textconv",
+                            "--no-renames",
+                            "-U0",
+                            start,
+                            "--",
+                            path,
+                        ],
+                    )
+                    .await
+                    else {
+                        continue;
+                    };
+                    let lines = ranges(&patch);
+                    // Old-side hunks are ordered. Skip ranges already behind this hunk.
+                    let mut previous = seen.iter().peekable();
+                    item.nearby = lines.iter().any(|&(a, b)| {
+                        while previous
+                            .peek()
+                            .is_some_and(|&&(_, y)| y.saturating_add(3) < a)
+                        {
+                            previous.next();
+                        }
+                        previous
+                            .peek()
+                            .is_some_and(|&&(x, _)| x <= b.saturating_add(3))
+                    });
+                    if item.nearby {
+                        break;
+                    }
+                    seen.extend(lines);
+                    seen.sort_unstable();
+                }
+                item.start = Some(start.into());
+            }
+        }
+        result.push(item);
+    }
+    result.sort_by_key(|o| !o.nearby);
+    result
 }
 
 async fn registered(repo: &str) -> Result<Vec<Tree>, String> {
@@ -164,7 +261,13 @@ pub async fn worktree_list(repo_path: String, base: String) -> Result<Overview, 
             tree.error = inspect(tree, &base).await.err();
         }
     }
-    Ok(Overview { trees, refs, base })
+    let overlaps = overlaps(&repo_path, &trees).await;
+    Ok(Overview {
+        trees,
+        refs,
+        base,
+        overlaps,
+    })
 }
 
 fn validate_base(base: &str) -> Result<(), String> {

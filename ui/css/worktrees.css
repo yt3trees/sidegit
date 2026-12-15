@@ -1,5 +1,10 @@
 #worktrees[hidden], #sidebar[hidden] { display: none; }
 #btnWorktrees { position: relative; padding: 3px 5px; gap: 3px; }
+#btnWorktrees.overlap, #wtOverlap summary, #wtOverlap .wt-row { color: #e3b341; }
+#btnWorktrees.overlap::before { content: "!"; font-weight: bold; }
+#btnWorktrees.nearby, #wtOverlap .wt-row.nearby { color: #ff9388; }
+#wtOverlap { max-height: 25%; overflow: auto; background: #e3b3410a; }
+#wtOverlap summary { cursor: pointer; padding: 6px 10px; }
 #wtCount { font-variant-numeric: tabular-nums; }
 .syncbar:has(#btnWorktrees) .branch-trigger { padding-inline: 2px; gap: 3px; }
 .syncbar:has(#btnWorktrees) .branch-caret { display: none; }

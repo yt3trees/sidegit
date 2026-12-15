@@ -63,6 +63,65 @@
     detail.replaceChildren();
   };
 
+  const overlapBox = $('wtOverlap');
+  function renderOverlaps() {
+    const items = data?.overlaps || [];
+    const near = items.some(item => item.nearby);
+    trigger.classList.toggle('overlap', !!items.length);
+    trigger.classList.toggle('nearby', near);
+    overlapBox.hidden = !items.length || adding;
+    const rows = overlapBox.querySelector('div');
+    rows.replaceChildren();
+    if (!items.length) {
+      overlapBox.open = false;
+      return;
+    }
+    trigger.title += ' · 重複 ' + items.length + ' ファイル';
+    overlapBox.querySelector('summary').textContent = '変更の重複 ' + items.length + '件' +
+      (near ? ' · 同じ行付近あり' : '');
+    for (const item of items) {
+      const trees = item.trees.map(i => data.trees[i]);
+      const row = document.createElement('button');
+      row.className = 'wt-row' + (item.nearby ? ' nearby' : '');
+      row.textContent = (item.nearby ? '行付近 · ' : '同一パス · ') + item.path;
+      const sub = document.createElement('small');
+      sub.textContent = trees.map(name).join(' / ') + ' · 差分を比較';
+      row.title = item.path + '\n' + sub.textContent;
+      row.append(sub);
+      row.onclick = () => compareOverlap(item, trees);
+      rows.append(row);
+    }
+  }
+
+  async function compareOverlap(item, trees) {
+    const current = S.beginDiffRequest(), id = viewId;
+    const path = item.path;
+    const combined = { title: path, hunks: [], additions: 0, deletions: 0, isBinary: false };
+    try {
+      for (const t of trees) {
+        const f = t.changes.find(c => c.path === path);
+        const args = { repoPath: t.path, filePath: path };
+        const parts = [];
+        if (f.work === '?') parts.push(['未追跡', 'get_working_diff', { staged: false, isUntracked: true }]);
+        else if (item.start) parts.push(['分岐点から', 'worktree_diff', { start: item.start }]);
+        else {
+          if (f.index !== ' ') parts.push(['Staged', 'get_working_diff', { staged: true, isUntracked: false }]);
+          if (f.work !== ' ') parts.push(['未ステージ', 'get_working_diff', { staged: false, isUntracked: false }]);
+        }
+        for (const [label, cmd, extra] of parts) {
+          const diff = await invoke(cmd, { ...args, ...extra });
+          if (!current() || id !== viewId) return;
+          const title = name(t) + ' · ' + label + '  ';
+          combined.additions += diff.additions || 0;
+          combined.deletions += diff.deletions || 0;
+          if (!diff.hunks.length) combined.hunks.push({ header: title + (diff.isBinary ? 'バイナリ' : 'テキスト差分なし'), lines: [] });
+          for (const h of diff.hunks) combined.hunks.push({ ...h, header: title + h.header });
+        }
+      }
+      await S.showDiff(combined, { kind: 'worktree', label: '重複を比較', path });
+    } catch (err) { if (current() && id === viewId) showError(err); }
+  }
+
   function badge() {
     const count = data?.trees.filter(t => !t.primary).length ?? 0;
     $('wtCount').hidden = count === 0;
@@ -70,6 +129,7 @@
     trigger.title = 'Worktree 一覧・追加・削除' + (data ? '（追加分 ' + count + ' 件）' : '') +
       (unread.size ? ' · 更新あり ' + unread.size + ' 件' : '');
     trigger.classList.toggle('updated', unread.size > 0);
+    renderOverlaps();
   }
 
   async function refresh(auto = false) {
@@ -114,6 +174,7 @@
     $('wtAdd').disabled = !data || adding || !data.refs.length;
     $('wtRefresh').disabled = adding;
     list.hidden = adding;
+    overlapBox.hidden = adding || !data?.overlaps?.length;
     if (!data) {
       list.innerHTML = info('Worktree を取得中…');
       detail.replaceChildren();
