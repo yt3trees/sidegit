@@ -156,6 +156,103 @@ pub async fn stash_drop(repo_path: String, index: usize, sha: Option<String>) ->
     run_git(&repo_path, &["stash", "drop", &r]).await
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Receipt {
+    pub head: String,
+    branch: String,
+}
+
+async fn local_branch(repo: &str) -> Result<String, String> {
+    let branch = run_git(repo, &["symbolic-ref", "HEAD"]).await?;
+    if !branch.starts_with("refs/heads/") {
+        return Err("ローカルブランチではありません".into());
+    }
+    Ok(branch.trim().into())
+}
+
+pub async fn commit_with_receipt(
+    repo: &str,
+    message: &str,
+    amend: bool,
+) -> Result<Option<Receipt>, String> {
+    let branch = local_branch(repo).await.ok();
+    let parent = run_git(repo, &["rev-parse", "--verify", "HEAD"]).await.ok();
+    let output = crate::git::commit_changes(repo, message, amend).await?;
+    // A successful commit must stay successful even if HEAD changed during a hook.
+    if let (false, Some(branch), Some(parent)) = (amend, branch, parent) {
+        if let Ok(log) = run_git(repo, &["log", "-1", "--format=%H %P"]).await {
+            if let Some((head, parents)) = log.trim().split_once(' ') {
+                let short = output.lines().find_map(|s| {
+                    s.strip_prefix('[')?
+                        .split_once("] ")?
+                        .0
+                        .split_whitespace()
+                        .last()
+                });
+                if parents == parent.trim()
+                    && short.is_some_and(|id| id.len() >= 4 && head.starts_with(id))
+                {
+                    return Ok(Some(Receipt {
+                        branch,
+                        head: head.into(),
+                    }));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+#[tauri::command]
+pub async fn undo_recent_commit(repo_path: String, receipt: Receipt) -> Result<String, String> {
+    let repo = &repo_path;
+    if local_branch(repo).await? != receipt.branch
+        || run_git(repo, &["rev-parse", "HEAD"]).await?.trim() != receipt.head
+    {
+        return Err("ブランチまたは HEAD が変わったため取り消せません".into());
+    }
+    let dir = run_git(repo, &["rev-parse", "--absolute-git-dir"]).await?;
+    if [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+        "sequencer",
+    ]
+    .iter()
+    .any(|p| std::path::Path::new(dir.trim()).join(p).exists())
+    {
+        return Err("Git 操作中は取り消せません".into());
+    }
+    if !run_git(repo, &["branch", "-r", "--contains", &receipt.head])
+        .await?
+        .trim()
+        .is_empty()
+    {
+        return Err("Push 済みのため取り消せません".into());
+    }
+    let parent = run_git(repo, &["log", "-1", "--format=%P", &receipt.head]).await?;
+    if parent.split_whitespace().count() != 1 {
+        return Err("通常のコミットだけ取り消せます".into());
+    }
+    let message = run_git(repo, &["log", "-1", "--format=%B", &receipt.head]).await?;
+    // Compare-and-swap the exact branch, preserving both index and working tree.
+    run_git(
+        repo,
+        &[
+            "update-ref",
+            "-m",
+            "SideGit: undo commit",
+            &receipt.branch,
+            parent.trim(),
+            &receipt.head,
+        ],
+    )
+    .await?;
+    Ok(message.trim_end().into())
+}
+
 /// 直前のコミットを取り消せるか / push 済みかを調べる
 #[tauri::command]
 pub async fn undo_commit_info(repo_path: String) -> Result<UndoInfo, String> {
