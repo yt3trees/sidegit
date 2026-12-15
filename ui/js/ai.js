@@ -5,6 +5,71 @@
   const model = $('aiModel');
   const custom = $('aiCustomModel');
   let previewId = null;
+  let plan;
+  window.SideGit.syncSplitPlan = staged => {
+    if (plan && (plan.version !== state.repoVersion || plan.branch !== state.status?.branch)) plan = null;
+    $('splitPlan').hidden = !plan;
+    if (!plan) return;
+    const next = $('splitNext');
+    next.textContent = '残りの分割案 · ' + plan.groups.length + '件';
+    next.disabled = !!staged || state.amendMode || !!state.status.operation || state.busy.has('commit') || state.busy.has('generate');
+    next.title = staged ? '現在の変更をコミット後に選択できます' : 'Claude に再送せず次のグループを選択';
+  };
+  $('splitClear').onclick = () => { plan = null; updateCommitState(); };
+  $('splitNext').onclick = async () => {
+    const current = plan, draft = input.value;
+    const group = await chooseGroup(current.groups, current.models, true);
+    if (!group || current !== plan || input.value !== draft || $('splitNext').disabled) return;
+    await window.SideGit.runBusy('commit', $('btnCommit'), async () => {
+      updateCommitState();
+      try {
+        const { repoPath, branch, tree } = current;
+        await invoke('continue_split', { repoPath, branch, tree, selected: group.files });
+        if (state.repoVersion !== current.version) return;
+        current.groups = current.groups.filter(g => g !== group);
+        if (!current.groups.length) plan = null;
+        if (input.value === draft && !state.amendMode) {
+          input.value = group.message;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.focus();
+        }
+        await window.SideGit.refreshAll(true);
+      } catch (err) {
+        if (state.repoVersion === current.version) showError(err, '分割案の適用');
+      }
+    });
+  };
+
+  async function chooseGroup(groups, models, continuing = false) {
+    const choice = askChoice({
+      title: 'コミット分割案 · ' + groups.length + '件',
+      message: (continuing ? '選んだグループをステージし、下書きを入れ替えます。' :
+        '選んだグループだけをステージに残し、下書きを入れ替えます。ほかの変更は作業フォルダに残ります。') + '\n使用モデル：' + (models.join('、') || '不明'),
+      buttons: [
+        { label: 'キャンセル', value: false, autofocus: true },
+        { label: '選択して下書きに反映', kind: 'primary', value: true },
+      ],
+    });
+    let selected = groups[0];
+    for (const group of groups) {
+      const label = document.createElement('label');
+      label.className = 'split-group';
+      const radio = document.createElement('input');
+      radio.type = 'radio';
+      radio.name = 'split-group';
+      radio.checked = selected === group;
+      radio.onchange = () => { selected = group; };
+      label.append(radio, ' ' + group.message);
+      for (const paths of group.files) {
+        const file = document.createElement('small');
+        file.textContent = paths.join(' → ');
+        label.append(file);
+      }
+      $('modalMessage').append(label);
+    }
+    return await choice ? selected : null;
+  }
+
   function syncModel() {
     const active = model.value === 'custom';
     const invalid = active && !/^claude-[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(custom.value.trim());
@@ -29,6 +94,8 @@
     $('aiLastModel').hidden = !saved.lastModel;
     $('aiLastModel').textContent = saved.lastModel ? '前回の使用モデル：' + saved.lastModel : '';
     $('aiLanguage').value = saved.language || '日本語';
+    $('aiSplit').checked = false;
+    $('splitOption').hidden = state.status.changes.filter(c => c.indexStatus !== '.').length < 2;
     $('aiHistory').checked = saved.history !== false;
     $('aiInstructions').value = saved.instructions || '';
     const choice = askChoice({
@@ -52,6 +119,10 @@
     invoke('preview_commit_message', { repoPath }).then(preview => {
       if (!current()) return;
       const { bytes, summary } = preview;
+      if (summary?.grouped) {
+        $('aiSplit').checked = false;
+        $('splitOption').hidden = true;
+      }
       const mode = !summary ? '差分全文' : summary.grouped ? 'ディレクトリ別集計' : 'ファイル一覧';
       const count = summary?.paths.length || 0;
       $('aiMode').textContent = '今回の送信内容：' + mode + (count ? '＋抜粋' : '');
@@ -73,6 +144,7 @@
       model: model.value === 'custom' ? custom.value.trim() : model.value, language: $('aiLanguage').value,
       history: $('aiHistory').checked, instructions: $('aiInstructions').value.trim(),
     };
+    if ($('aiSplit').checked) options.split = true;
     const prefix = document.querySelector('.cc-toggle.on') ?
       draft.match(/^[a-zA-Z][\w-]*(?:\([^\n)]*\))?!?:/)?.[0] || '' : '';
     const id = Symbol();
@@ -84,13 +156,30 @@
     try {
       const save = lastModel => saveSettings({ aiByRepo: { ...loadSettings().aiByRepo, [repoPath]: { ...options, lastModel } } });
       save(saved.lastModel);
-      const { message, models, summary } = await invoke('generate_commit_message', { repoPath, options: { ...options, prefix, previewId } });
+      let { message, models, summary, groups, branch } = await invoke('generate_commit_message', { repoPath, options: { ...options, prefix, previewId } });
       const actual = models.join('、') || '不明（CLI から通知なし）';
       save(actual);
       if (state.repoVersion !== version) return;
       if (state.generationId !== id || input.value !== draft || state.amendMode || state.status?.operation) {
         showToast('編集中の下書きを残しました');
         return;
+      }
+      if (options.split) {
+        if (!groups?.length) throw new Error('分割案がありません');
+        if ($('modal').classList.contains('open')) return;
+        const group = await chooseGroup(groups, models);
+        const unchanged = () => state.repoVersion === version && state.generationId === id &&
+          input.value === draft && !state.amendMode && !state.status?.operation;
+        if (!group || !unchanged()) return;
+        await window.SideGit.runBusy('commit', $('btnCommit'), async () => {
+          const tree = await invoke('apply_split', { repoPath, branch, previewId, selected: group.files });
+          if (state.repoVersion !== version) return;
+          const remaining = groups.filter(g => g !== group);
+          plan = remaining.length ? { repoPath, version, branch, tree, models, groups: remaining } : null;
+          if (state.repoVersion === version) await window.SideGit.refreshAll(true);
+        });
+        if (!unchanged()) return;
+        message = group.message;
       }
       input.value = prefix ? prefix + ' ' + message.replace(/^[a-zA-Z][\w-]*(?:\([^\n)]*\))?!?:[ \t]*/, '') : message;
       input.dispatchEvent(new Event('input', { bubbles: true }));
