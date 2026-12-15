@@ -1,5 +1,24 @@
 const { test, expect } = require('./fixture');
 
+test('コミット欄は10行まで伸び、空にすると元の高さに戻る', async ({ page, app }) => {
+  const input = page.locator('#commitMessage');
+  const height = () => input.evaluate(el => el.clientHeight);
+  const initial = await height();
+  await input.fill('一行目\n二行目');
+  await input.press('Enter');
+  const three = await height();
+  expect(three).toBeGreaterThan(initial);
+  await input.fill('行\n'.repeat(9) + '末尾');
+  const ten = await height();
+  expect(ten).toBeGreaterThan(three);
+  expect(await input.evaluate(el => el.scrollHeight)).toBeLessThanOrEqual(ten + 1);
+  await input.press('Enter');
+  expect(await height()).toBe(ten);
+  expect(await input.evaluate(el => el.scrollHeight)).toBeGreaterThan(ten);
+  await input.fill('');
+  expect(await height()).toBe(initial);
+});
+
 async function stage(page) {
   await page.locator('.file-row').hover();
   await page.locator('.stage-btn').click();

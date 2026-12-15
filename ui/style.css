@@ -1065,8 +1065,19 @@ body.is-mini .sidebar {
   line-height: 1.45;
   resize: vertical;
   min-height: 50px;
-  max-height: 140px;
+  max-height: calc(10lh + 14px); /* 上下の padding と border を含む */
   user-select: text;
+}
+
+@supports (field-sizing: content) {
+  .commit-input {
+    resize: none;
+  }
+
+  /* 長いブランチ名を含むプレースホルダーでは高さを変えない */
+  .commit-input:not(:placeholder-shown) {
+    field-sizing: content;
+  }
 }
 
 .commit-input:focus {
