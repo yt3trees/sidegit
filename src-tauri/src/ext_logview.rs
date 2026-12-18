@@ -1,6 +1,6 @@
 // Feature module: logview - ログ画面 (ブランチを選んで履歴を見る・2 つのブランチを比べる・マージする)
 use crate::ext_branches::parse_track;
-use crate::git::{parse_unified_diff, run_git, run_push, Progress, run_git_output, DiffResult};
+use crate::git::{build_image_diff, image_mime, parse_unified_diff, run_git, run_push, Progress, run_git_output, DiffResult};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -348,8 +348,11 @@ pub async fn lv_compare(repo_path: String, base: String, compare: String) -> Res
 
 // 共通祖先を経由せず直接比較する。比較先の省略は作業ツリー。
 // 改名は削除と追加に分け、一覧と単一パスの差分を一致させる。
-async fn revision_diff(repo: &str, from: &str, to: Option<&str>, path: Option<&str>) -> Result<String, String> {
+async fn revision_diff(repo: &str, from: &str, to: Option<&str>, path: Option<&str>, ignore_ws: bool) -> Result<String, String> {
     let mut args = vec!["diff", "--no-renames", "--no-color"];
+    if ignore_ws {
+        args.push("-w");
+    }
     if path.is_none() {
         args.extend(["--raw", "--numstat", "-z"]);
     }
@@ -366,7 +369,7 @@ async fn revision_diff(repo: &str, from: &str, to: Option<&str>, path: Option<&s
 
 #[tauri::command]
 pub async fn lv_revision_files(repo_path: String, from: String, to: Option<String>) -> Result<Vec<LvFile>, String> {
-    let raw = revision_diff(&repo_path, &from, to.as_deref(), None).await?;
+    let raw = revision_diff(&repo_path, &from, to.as_deref(), None, false).await?;
     // --raw のメタデータとパスの組の後に、--numstat の行数とパスが続く。
     // 1 回の diff で取得し、作業中の変更が一覧と行数の間に入らないようにする。
     let mut fields = raw.split_terminator('\0').peekable();
@@ -392,20 +395,54 @@ pub async fn lv_revision_files(repo_path: String, from: String, to: Option<Strin
 }
 
 #[tauri::command]
-pub async fn lv_revision_diff(repo_path: String, from: String, to: Option<String>, file_path: String) -> Result<DiffResult, String> {
-    let raw = revision_diff(&repo_path, &from, to.as_deref(), Some(&file_path)).await?;
+pub async fn lv_revision_diff(
+    repo_path: String,
+    from: String,
+    to: Option<String>,
+    file_path: String,
+    ignore_whitespace: Option<bool>,
+) -> Result<DiffResult, String> {
+    let raw = revision_diff(&repo_path, &from, to.as_deref(), Some(&file_path), ignore_whitespace.unwrap_or(false)).await?;
     let target = to.as_ref().map_or("作業ツリー", |hash| &hash[..7]);
-    Ok(parse_unified_diff(format!("{} → {target} · {file_path}", &from[..7]), &raw))
+    let mut res = parse_unified_diff(format!("{} → {target} · {file_path}", &from[..7]), &raw);
+    if res.is_binary && image_mime(&file_path).is_some() {
+        let before = format!("{from}:{file_path}");
+        let after = to.as_ref().map(|h| format!("{h}:{file_path}"));
+        res.image_diff = build_image_diff(&repo_path, &file_path, Some(&before), after.as_deref(), to.is_none()).await;
+    }
+    Ok(res)
 }
 
 /// base...compare での 1 ファイルの差分
 #[tauri::command]
-pub async fn lv_compare_file_diff(repo_path: String, base: String, compare: String, file_path: String) -> Result<DiffResult, String> {
+pub async fn lv_compare_file_diff(
+    repo_path: String,
+    base: String,
+    compare: String,
+    file_path: String,
+    ignore_whitespace: Option<bool>,
+) -> Result<DiffResult, String> {
     let base = valid_rev(&base)?;
     let compare = valid_rev(&compare)?;
     let sym = format!("{base}...{compare}");
-    let raw = run_git(&repo_path, &["diff", &sym, "--", &file_path]).await?;
-    Ok(parse_unified_diff(format!("{base}...{compare} · {file_path}"), &raw))
+    let mut args = vec!["diff"];
+    if ignore_whitespace.unwrap_or(false) {
+        args.push("-w");
+    }
+    args.extend([&sym, "--", &file_path]);
+    let raw = run_git(&repo_path, &args).await?;
+    let mut res = parse_unified_diff(format!("{base}...{compare} · {file_path}"), &raw);
+    if res.is_binary && image_mime(&file_path).is_some() {
+        let mb = run_git(&repo_path, &["merge-base", base, compare])
+            .await
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let before = mb.map(|m| format!("{m}:{file_path}"));
+        let after = format!("{compare}:{file_path}");
+        res.image_diff = build_image_diff(&repo_path, &file_path, before.as_deref(), Some(&after), false).await;
+    }
+    Ok(res)
 }
 
 async fn conflict_error(repo_path: &str, e: String) -> String {
@@ -483,9 +520,16 @@ pub async fn lv_rebase_abort(repo_path: String) -> Result<String, String> {
     run_git(&repo_path, &["rebase", "--abort"]).await
 }
 
-/// 指定したローカルブランチを Push する (上流が無ければ origin へ -u 付きで)
+/// 指定したローカルブランチを Push する (上流が無ければ origin へ -u 付きで)。
+/// `force_with_lease` が true の場合は `--force-with-lease` を付ける。
 #[tauri::command]
-pub async fn lv_push_branch(repo_path: String, name: String, progress: Progress) -> Result<String, String> {
+pub async fn lv_push_branch(
+    repo_path: String,
+    name: String,
+    progress: Progress,
+    force_with_lease: Option<bool>,
+) -> Result<String, String> {
+    let force = force_with_lease.unwrap_or(false);
     let name = valid_rev(&name)?;
     let upstream = run_git(&repo_path, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", &format!("{name}@{{u}}")])
         .await
@@ -494,7 +538,12 @@ pub async fn lv_push_branch(repo_path: String, name: String, progress: Progress)
         .filter(|s| !s.is_empty());
     if let Some(up) = upstream {
         let (remote, branch) = up.split_once('/').ok_or_else(|| "上流ブランチ名が不正です".to_string())?;
-        return run_push(&repo_path, &[remote, &format!("{name}:{branch}")], progress).await;
+        let refspec = format!("{name}:{branch}");
+        return if force {
+            run_push(&repo_path, &["--force-with-lease", remote, &refspec], progress).await
+        } else {
+            run_push(&repo_path, &[remote, &refspec], progress).await
+        };
     }
     let remotes = run_git(&repo_path, &["remote"]).await.unwrap_or_default();
     let names: Vec<&str> = remotes.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
@@ -503,7 +552,11 @@ pub async fn lv_push_branch(repo_path: String, name: String, progress: Progress)
     } else {
         *names.first().ok_or_else(|| "リモートが設定されていません".to_string())?
     };
-    run_push(&repo_path, &["-u", remote, name], progress).await
+    if force {
+        run_push(&repo_path, &["--force-with-lease", "-u", remote, name], progress).await
+    } else {
+        run_push(&repo_path, &["-u", remote, name], progress).await
+    }
 }
 
 #[cfg(test)]
@@ -583,7 +636,7 @@ added in remote\n  their  100644 8ba3 new.txt\n@@ -0,0 +1 @@\n+n\n";
                        [("a.txt", "M"), ("b.txt", "A"), ("c.txt", "D")]);
             assert_eq!(files.iter().map(|f| (f.additions, f.deletions)).collect::<Vec<_>>(),
                        [(Some(1), Some(1)), (Some(1), Some(0)), (Some(0), Some(1))]);
-            let deleted = lv_revision_diff(repo.clone(), refs.head.clone(), Some(feat), "c.txt".into()).await.unwrap();
+            let deleted = lv_revision_diff(repo.clone(), refs.head.clone(), Some(feat), "c.txt".into(), None).await.unwrap();
             assert_eq!((deleted.additions, deleted.deletions), (0, 1));
 
             let c = lv_compare(repo.clone(), "main".into(), "feat".into()).await.unwrap();
@@ -595,7 +648,7 @@ added in remote\n  their  100644 8ba3 new.txt\n@@ -0,0 +1 @@\n+n\n";
             assert_eq!(c.conflict_error, None);
             assert_eq!(c.conflicts.as_deref(), Some(&[][..]));
 
-            let d = lv_compare_file_diff(repo.clone(), "main".into(), "feat".into(), "a.txt".into()).await.unwrap();
+            let d = lv_compare_file_diff(repo.clone(), "main".into(), "feat".into(), "a.txt".into(), None).await.unwrap();
             assert_eq!((d.additions, d.deletions), (1, 1));
 
             lv_merge(repo.clone(), "main".into(), "feat".into(), "no-ff".into()).await.unwrap();
@@ -613,7 +666,7 @@ added in remote\n  their  100644 8ba3 new.txt\n@@ -0,0 +1 @@\n+n\n";
             assert_eq!(files[1].path, "画像 1.bin");
             assert_eq!((files[1].additions, files[1].deletions), (None, None));
             assert_eq!(files[0].path, "a.txt");
-            let diff = lv_revision_diff(repo.clone(), head, None, "a.txt".into()).await.unwrap();
+            let diff = lv_revision_diff(repo.clone(), head, None, "a.txt".into(), None).await.unwrap();
             assert_eq!((diff.additions, diff.deletions), (2, 1));
         });
         let _ = std::fs::remove_dir_all(&dir);

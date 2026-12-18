@@ -1,5 +1,5 @@
 // Feature module: ctxmenu - ファイル行 / コミット行のコンテキストメニュー用コマンド
-use crate::git::run_git;
+use crate::git::{run_git, run_git_no_editor, run_push, Progress};
 use std::path::{Component, Path, PathBuf};
 
 fn valid_rev(s: &str) -> Result<(), String> {
@@ -135,6 +135,56 @@ pub async fn ctx_create_tag(
     .map(|_| ())
 }
 
+async fn resolve_remote(repo_path: &str, remote: Option<String>) -> Result<String, String> {
+    if let Some(r) = remote.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        valid_name(r)?;
+        return Ok(r.to_string());
+    }
+    let remotes = run_git(repo_path, &["remote"]).await.unwrap_or_default();
+    let names: Vec<&str> = remotes.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if names.contains(&"origin") {
+        Ok("origin".to_string())
+    } else {
+        names
+            .first()
+            .map(|s| (*s).to_string())
+            .ok_or_else(|| "リモートが設定されていません".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn ctx_delete_tag(repo_path: String, name: String) -> Result<(), String> {
+    valid_name(&name)?;
+    run_git(&repo_path, &["tag", "-d", name.trim()]).await.map(|_| ())
+}
+
+/// 指定したローカルタグをリモートへ Push する (同名ブランチと区別するため refs/tags/ を明示)
+#[tauri::command]
+pub async fn ctx_push_tag(
+    repo_path: String,
+    name: String,
+    remote: Option<String>,
+    progress: Progress,
+) -> Result<String, String> {
+    valid_name(&name)?;
+    let remote = resolve_remote(&repo_path, remote).await?;
+    let refspec = format!("refs/tags/{}", name.trim());
+    run_push(&repo_path, &[&remote, &refspec], progress).await
+}
+
+/// リモートのタグを削除する (同名ブランチを誤って消さないよう refs/tags/ を明示)
+#[tauri::command]
+pub async fn ctx_delete_remote_tag(
+    repo_path: String,
+    name: String,
+    remote: Option<String>,
+) -> Result<String, String> {
+    valid_name(&name)?;
+    let remote = resolve_remote(&repo_path, remote).await?;
+    let refspec = format!("refs/tags/{}", name.trim());
+    run_git(&repo_path, &["push", &remote, "--delete", &refspec]).await
+}
+
 async fn is_merge(repo_path: &str, hash: &str) -> bool {
     run_git(repo_path, &["rev-list", "--parents", "-n", "1", hash])
         .await
@@ -175,13 +225,102 @@ pub async fn ctx_revert_commit(repo_path: String, hash: String) -> Result<(), St
     pick_or_revert(&repo_path, "revert", "REVERT_HEAD", &hash).await
 }
 
-/// kind: "cherry-pick" | "revert"
+/// kind: "merge" | "rebase" | "cherry-pick" | "revert"
 #[tauri::command]
 pub async fn ctx_abort_op(repo_path: String, kind: String) -> Result<(), String> {
-    if kind != "cherry-pick" && kind != "revert" {
+    match kind.as_str() {
+        "merge" => match run_git(&repo_path, &["merge", "--abort"]).await {
+            Ok(_) => Ok(()),
+            Err(_) => run_git(&repo_path, &["reset", "--merge"]).await.map(|_| ()),
+        },
+        "rebase" => run_git(&repo_path, &["rebase", "--abort"]).await.map(|_| ()),
+        "cherry-pick" | "revert" => run_git(&repo_path, &[kind.as_str(), "--abort"]).await.map(|_| ()),
+        _ => Err("不正な操作です".into()),
+    }
+}
+
+async fn format_op_error(repo_path: &str, err: String) -> String {
+    let unmerged = run_git(repo_path, &["diff", "--name-only", "--diff-filter=U"])
+        .await
+        .unwrap_or_default();
+    let files: Vec<&str> = unmerged.lines().filter(|l| !l.trim().is_empty()).take(10).collect();
+    if files.is_empty() {
+        err
+    } else {
+        format!("CONFLICT:{}", files.join("\n"))
+    }
+}
+
+/// 競合解消後に中断中の操作を続行する。
+/// kind: "merge" | "rebase" | "cherry-pick" | "revert"
+#[tauri::command]
+pub async fn ctx_continue_op(repo_path: String, kind: String) -> Result<String, String> {
+    if !matches!(kind.as_str(), "merge" | "rebase" | "cherry-pick" | "revert") {
         return Err("不正な操作です".into());
     }
-    run_git(&repo_path, &[kind.as_str(), "--abort"]).await.map(|_| ())
+    let unmerged = run_git(&repo_path, &["diff", "--name-only", "--diff-filter=U"])
+        .await
+        .unwrap_or_default();
+    if !unmerged.trim().is_empty() {
+        return Err("未解消の競合ファイルが残っています。すべて解消してステージしてから続行してください".into());
+    }
+    match run_git_no_editor(&repo_path, &[kind.as_str(), "--continue"]).await {
+        Ok(o) => Ok(o),
+        Err(e) => Err(format_op_error(&repo_path, e).await),
+    }
+}
+
+/// 現在のコミットをスキップして次のコミットへ進む。
+/// kind: "rebase" | "cherry-pick" | "revert"
+#[tauri::command]
+pub async fn ctx_skip_op(repo_path: String, kind: String) -> Result<String, String> {
+    if !matches!(kind.as_str(), "rebase" | "cherry-pick" | "revert") {
+        return Err("この操作ではスキップできません".into());
+    }
+    match run_git_no_editor(&repo_path, &[kind.as_str(), "--skip"]).await {
+        Ok(o) => Ok(o),
+        Err(e) => Err(format_op_error(&repo_path, e).await),
+    }
+}
+
+/// 競合ファイルを ours または theirs 側で解決し、ステージする。
+/// 片側で削除されている modify/delete 競合の場合は削除を採用 (`git rm -f`) する。
+#[tauri::command]
+pub async fn ctx_resolve_conflict(repo_path: String, file_path: String, side: String) -> Result<(), String> {
+    let target_stage = match side.as_str() {
+        "ours" => "2",
+        "theirs" => "3",
+        _ => return Err("解決方法の指定が不正です".into()),
+    };
+    let _ = abs_path(&repo_path, &file_path)?;
+    let ls = run_git(&repo_path, &["ls-files", "-u", "--", &file_path]).await?;
+    let stages: Vec<&str> = ls
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(2))
+        .collect();
+    if stages.is_empty() {
+        return Err("このファイルは競合状態ではありません".into());
+    }
+    if stages.contains(&target_stage) {
+        let flag = if side == "ours" { "--ours" } else { "--theirs" };
+        run_git(&repo_path, &["checkout", flag, "--", &file_path]).await?;
+        run_git(&repo_path, &["add", "--", &file_path]).await?;
+    } else {
+        run_git(&repo_path, &["rm", "-f", "--", &file_path]).await?;
+    }
+    Ok(())
+}
+
+/// 指定したコミット時点の特定ファイルを作業ツリーとインデックスへ復元する (`git checkout <hash> -- <path>`)
+#[tauri::command]
+pub async fn ctx_restore_file_at(repo_path: String, hash: String, file_path: String) -> Result<(), String> {
+    valid_rev(&hash)?;
+    let _ = abs_path(&repo_path, &file_path)?;
+    let spec = format!("{hash}:{file_path}");
+    if run_git(&repo_path, &["cat-file", "-e", &spec]).await.is_err() {
+        return Err("このコミットには対象ファイルが存在しません (削除されたコミットの可能性があります)".into());
+    }
+    run_git(&repo_path, &["checkout", &hash, "--", &file_path]).await.map(|_| ())
 }
 
 /// mode: "soft" | "mixed" | "hard"

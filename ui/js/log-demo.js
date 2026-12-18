@@ -211,6 +211,9 @@
         return null;
       }
       case 'ctx_create_tag': refs.push({ name: a.name.trim(), kind: 'tag', target: resolve(a.hash) }); return null;
+      case 'ctx_delete_tag': refs = refs.filter((x) => !(x.kind === 'tag' && x.name === a.name)); return null;
+      case 'ctx_push_tag': return '';
+      case 'ctx_delete_remote_tag': return '';
       case 'ext_rename_branch': { const r = refOf(a.oldName); r.name = a.newName.trim(); if (headBranch === a.oldName) headBranch = r.name; return ''; }
       case 'ext_delete_branch': {
         const r = refOf(a.name);

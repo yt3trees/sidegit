@@ -1,7 +1,7 @@
 // ログ画面 (log.html): ブランチを選んで履歴を見る「履歴」と、2 つのブランチを比べてマージする「比較」
 (() => {
   'use strict';
-  const { escapeHtml: esc, renderDiffBody, jumpHunk, loadSettings, saveSettings } = window.SideGitDiff;
+  const { escapeHtml: esc, renderDiffBody, bindImageDiff, jumpHunk, loadSettings, saveSettings } = window.SideGitDiff;
 
   function getInvoke() {
     if (window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === 'function') return window.__TAURI__.core.invoke;
@@ -721,6 +721,20 @@
     }
   }
 
+  const wsArg = () => (loadSettings().ignoreWhitespace ? { ignoreWhitespace: true } : {});
+  let lastDiffKey = null;
+  let lastDiffLoader = null;
+
+  function syncIgnoreWsButton() {
+    const on = Boolean(loadSettings().ignoreWhitespace);
+    const btn = $('lvIgnoreWs');
+    if (btn) {
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    }
+  }
+  syncIgnoreWsButton();
+
   $('lvDetail').addEventListener('click', (e) => {
     if (e.target.id === 'lvReverse') return compareRevisions(state.revision.to, state.revision.from);
     if (e.target.id === 'lvEndRevision') return selectCommit(state.selected);
@@ -729,16 +743,16 @@
     const key = f.dataset.key;
     const path = f.dataset.path;
     if (key.startsWith('r:')) {
-      openDiff(key, () => invoke('lv_revision_diff', { repoPath: state.repo, ...state.revision, filePath: path }));
+      openDiff(key, () => invoke('lv_revision_diff', { repoPath: state.repo, ...state.revision, filePath: path, ...wsArg() }));
     } else if (key.startsWith('w:')) {
       const c = state.changes.find((x) => x.path === path);
       if (!c) return;
       const unstaged = c.workStatus && c.workStatus !== '.';
       const isUntracked = c.workStatus === 'U' || c.workStatus === '?';
-      openDiff(key, () => invoke('get_working_diff', { repoPath: state.repo, filePath: path, staged: !unstaged, isUntracked }));
+      openDiff(key, () => invoke('get_working_diff', { repoPath: state.repo, filePath: path, staged: !unstaged, isUntracked, ...wsArg() }));
     } else {
       const hash = state.selected;
-      openDiff(key, () => invoke('get_commit_file_diff', { repoPath: state.repo, hash, filePath: path }));
+      openDiff(key, () => invoke('get_commit_file_diff', { repoPath: state.repo, hash, filePath: path, ...wsArg() }));
     }
   });
 
@@ -762,6 +776,8 @@
 
   // ------------------------------------------------------------------ Diff (右から重ねる)
   async function openDiff(key, loader) {
+    lastDiffKey = key;
+    lastDiffLoader = loader;
     state.diffKey = key;
     state.diff = null;
     const seq = ++diffSeq;
@@ -789,8 +805,10 @@
     if (!d) return;
     $('lvDiffTitle').textContent = d.title || '';
     $('lvDiffTitle').title = d.title || '';
-    $('lvDiffStats').innerHTML = `<span class="add">+${d.additions || 0}</span><span class="del">-${d.deletions || 0}</span>`;
-    $('lvDiffBody').innerHTML = renderDiffBody(d, state.diffMode);
+    $('lvDiffStats').innerHTML = d.imageDiff ? '' : `<span class="add">+${d.additions || 0}</span><span class="del">-${d.deletions || 0}</span>`;
+    const viewDiff = loadSettings().ignoreWhitespace ? { ...d, ignoreWhitespace: true } : d;
+    $('lvDiffBody').innerHTML = renderDiffBody(viewDiff, state.diffMode);
+    if (bindImageDiff) bindImageDiff($('lvDiffBody'));
     $('lvDiffBody').scrollTop = 0;
   }
   function closeDiff() {
@@ -809,6 +827,11 @@
   $('lvNextHunk').addEventListener('click', () => jumpHunk($('lvDiffBody'), 1));
   $('lvUnified').addEventListener('click', () => { state.diffMode = 'unified'; saveSettings({ diffMode: 'unified' }); renderDiff(); });
   $('lvSplit').addEventListener('click', () => { state.diffMode = 'split'; saveSettings({ diffMode: 'split' }); renderDiff(); });
+  $('lvIgnoreWs').addEventListener('click', () => {
+    saveSettings({ ignoreWhitespace: !loadSettings().ignoreWhitespace });
+    syncIgnoreWsButton();
+    if (isDiffOpen() && lastDiffLoader) openDiff(lastDiffKey, lastDiffLoader);
+  });
 
   // ------------------------------------------------------------------ 比較
   function openCompare(base, compare) {
@@ -959,7 +982,7 @@
     if (f) {
       const path = f.dataset.path;
       const { base, compare } = state;
-      openDiff(f.dataset.key, () => invoke('lv_compare_file_diff', { repoPath: state.repo, base: revOf(base), compare: revOf(compare), filePath: path }));
+      openDiff(f.dataset.key, () => invoke('lv_compare_file_diff', { repoPath: state.repo, base: revOf(base), compare: revOf(compare), filePath: path, ...wsArg() }));
     }
   });
   $('lvCompare').addEventListener('dblclick', (e) => {
@@ -1124,6 +1147,38 @@
     try { await navigator.clipboard.writeText(text); toast('コピーしました'); } catch { toast('コピーできませんでした', 'error'); }
   }
 
+  async function pushTag(name) {
+    await runOp(
+      () => window.SideGitTransfers.run(invoke, 'push', state.repo, 'ctx_push_tag', { name }),
+      { okMsg: `タグ ${name} を Push しました`, errPrefix: 'タグを Push できませんでした' }
+    );
+  }
+
+  async function deleteTag(name) {
+    const ok = await confirmDlg('ローカルタグを削除', `ローカルのタグ ${name} を削除します。`, '削除', { danger: true, code: `git tag -d ${name}` });
+    if (ok) await runOp(() => invoke('ctx_delete_tag', { repoPath: state.repo, name }), { okMsg: `タグ ${name} を削除しました`, errPrefix: 'タグを削除できませんでした' });
+  }
+
+  async function deleteRemoteTag(name) {
+    const ok = await confirmDlg('リモートタグを削除', `リモート上のタグ ${name} を削除します。ほかの人にも影響します。`, '削除', { danger: true, code: `git push origin --delete refs/tags/${name}` });
+    if (ok) await runOp(() => invoke('ctx_delete_remote_tag', { repoPath: state.repo, name }), { busyMsg: '削除しています…', okMsg: `リモートタグ ${name} を削除しました`, errPrefix: 'リモートタグを削除できませんでした' });
+  }
+
+  async function forcePushBranch(r) {
+    const ok = await confirmDlg(
+      'Force Push (--force-with-lease)',
+      `${r.name} のリモート履歴をローカルの履歴で上書きします。\n他者が新しいコミットを Push していた場合は安全に中断されます。`,
+      'Force Push',
+      { danger: true, code: `git push --force-with-lease ${r.name}` }
+    );
+    if (ok) {
+      await runOp(
+        () => window.SideGitTransfers.run(invoke, 'push', state.repo, 'lv_push_branch', { name: r.name, forceWithLease: true }),
+        { okMsg: `${r.name} を Force Push (--force-with-lease) しました`, errPrefix: 'Force Push できませんでした' }
+      );
+    }
+  }
+
   // ------------------------------------------------------------------ 右クリックメニュー
   function refMenu(name) {
     const r = refByName(name);
@@ -1143,11 +1198,18 @@
     if (r.kind === 'local') {
       items.push(
         { label: 'Push', action: () => runOp(() => window.SideGitTransfers.run(invoke, 'push', state.repo, 'lv_push_branch', { name: r.name }), { okMsg: `${r.name} を Push しました`, errPrefix: 'Push できませんでした' }) },
+        { label: 'Force Push (--force-with-lease)…', danger: true, action: () => forcePushBranch(r) },
         { label: '名前を変更…', action: () => renameBranch(r) },
         { label: '削除…', danger: true, action: () => deleteBranch(r), disabled: isHead },
       );
     } else if (r.kind === 'remote') {
       items.push({ label: 'リモートブランチを削除…', danger: true, action: () => deleteBranch(r) });
+    } else if (r.kind === 'tag') {
+      items.push(
+        { label: 'タグを Push', action: () => pushTag(r.name) },
+        { label: 'ローカルタグを削除…', danger: true, action: () => deleteTag(r.name) },
+        { label: 'リモートタグを削除…', danger: true, action: () => deleteRemoteTag(r.name) },
+      );
     }
     items.push({ sep: true }, { label: '名前をコピー', action: () => copy(r.name) });
     return items;

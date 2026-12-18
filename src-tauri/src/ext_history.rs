@@ -1,5 +1,5 @@
 // Feature module: file history and blame
-use crate::git::{parse_unified_diff, run_git, DiffResult};
+use crate::git::{build_image_diff, image_mime, parse_unified_diff, run_git, DiffResult};
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -139,14 +139,25 @@ pub async fn get_file_commit_diff(
     hash: String,
     file_path: String,
     old_path: Option<String>,
+    ignore_whitespace: Option<bool>,
 ) -> Result<DiffResult, String> {
-    let mut args: Vec<&str> = vec!["show", "-m", "--first-parent", "-M", "--format=", &hash, "--", &file_path];
+    let mut args: Vec<&str> = vec!["show", "-m", "--first-parent", "-M"];
+    if ignore_whitespace.unwrap_or(false) {
+        args.push("-w");
+    }
+    args.extend(["--format=", &hash, "--", &file_path]);
     if let Some(op) = old_path.as_deref() {
         args.push(op);
     }
     let raw = run_git(&repo_path, &args).await?;
     let short = &hash[..hash.len().min(7)];
-    Ok(parse_unified_diff(format!("{short} · {file_path}"), &raw))
+    let mut res = parse_unified_diff(format!("{short} · {file_path}"), &raw);
+    if res.is_binary && image_mime(&file_path).is_some() {
+        let before = format!("{hash}^:{}", old_path.as_deref().unwrap_or(&file_path));
+        let after = format!("{hash}:{file_path}");
+        res.image_diff = build_image_diff(&repo_path, &file_path, Some(&before), Some(&after), false).await;
+    }
+    Ok(res)
 }
 
 /// `git blame --porcelain` (rev 未指定なら作業ツリー)

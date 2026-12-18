@@ -700,8 +700,8 @@ async fn push_repo(repo_path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn pull_repo(repo_path: String, progress: git::Progress) -> Result<String, String> {
-    git::pull_repo(&repo_path, progress).await
+async fn pull_repo(repo_path: String, progress: git::Progress, mode: Option<String>) -> Result<String, String> {
+    git::pull_repo(&repo_path, progress, mode.as_deref()).await
 }
 
 #[tauri::command]
@@ -747,8 +747,9 @@ async fn get_working_diff(
     file_path: String,
     staged: bool,
     is_untracked: bool,
+    ignore_whitespace: Option<bool>,
 ) -> Result<git::DiffResult, String> {
-    git::get_working_diff(&repo_path, &file_path, staged, is_untracked).await
+    git::get_working_diff(&repo_path, &file_path, staged, is_untracked, ignore_whitespace.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -756,8 +757,9 @@ async fn get_commit_file_diff(
     repo_path: String,
     hash: String,
     file_path: String,
+    ignore_whitespace: Option<bool>,
 ) -> Result<git::DiffResult, String> {
-    git::get_commit_file_diff(&repo_path, &hash, &file_path).await
+    git::get_commit_file_diff(&repo_path, &hash, &file_path, ignore_whitespace.unwrap_or(false)).await
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1768,9 +1770,16 @@ pub fn run() {
             ext_ctxmenu::ctx_checkout_detached,
             ext_ctxmenu::ctx_create_branch_at,
             ext_ctxmenu::ctx_create_tag,
+            ext_ctxmenu::ctx_delete_tag,
+            ext_ctxmenu::ctx_push_tag,
+            ext_ctxmenu::ctx_delete_remote_tag,
             ext_ctxmenu::ctx_cherry_pick,
             ext_ctxmenu::ctx_revert_commit,
             ext_ctxmenu::ctx_abort_op,
+            ext_ctxmenu::ctx_continue_op,
+            ext_ctxmenu::ctx_skip_op,
+            ext_ctxmenu::ctx_resolve_conflict,
+            ext_ctxmenu::ctx_restore_file_at,
             ext_ctxmenu::ctx_reset_to,
             ext_history::get_file_history,
             ext_history::get_file_commit_diff,

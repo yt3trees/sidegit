@@ -195,20 +195,26 @@
             <path d="M13.2 2.8v2.7h-2.7"/>
           </svg>
         </button>
-        <button id="btnPull" class="btn-subtle" type="button" title="git pull">
-          <span class="spinner"></span>
-          <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M8 3v9.5M4.5 9.2L8 12.8l3.5-3.6"/>
-          </svg>
-          <span id="pullLabel">Pull</span>
-        </button>
-        <button id="btnPush" class="btn-push" type="button" title="git push">
-          <span class="spinner"></span>
-          <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M8 13V3.5M4.5 6.8L8 3.2l3.5 3.6"/>
-          </svg>
-          <span id="pushLabel">Push</span>
-        </button>
+        <div class="split-btn">
+          <button id="btnPull" class="btn-subtle" type="button" title="git pull">
+            <span class="spinner"></span>
+            <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8 3v9.5M4.5 9.2L8 12.8l3.5-3.6"/>
+            </svg>
+            <span id="pullLabel">Pull</span>
+          </button>
+          <button id="btnPullMenu" class="btn-subtle btn-split-caret" type="button" title="Pull オプション (--rebase / --ff-only)" aria-label="Pull オプション">▾</button>
+        </div>
+        <div class="split-btn">
+          <button id="btnPush" class="btn-push" type="button" title="git push">
+            <span class="spinner"></span>
+            <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8 13V3.5M4.5 6.8L8 3.2l3.5 3.6"/>
+            </svg>
+            <span id="pushLabel">Push</span>
+          </button>
+          <button id="btnPushMenu" class="btn-push btn-split-caret" type="button" title="Push オプション (--force-with-lease)" aria-label="Push オプション">▾</button>
+        </div>
       </div>
     </div>
 
@@ -230,6 +236,14 @@
           <div id="splitPlan" class="amend-banner" hidden>
             <button type="button" id="splitNext" class="amend-cancel"></button>
             <button type="button" id="splitClear" class="amend-cancel" aria-label="分割案を閉じる">×</button>
+          </div>
+          <div id="operationBanner" class="op-banner" hidden>
+            <span id="operationBannerText" class="op-banner-text"></span>
+            <div class="op-banner-actions">
+              <button id="btnOpContinue" class="op-btn primary" type="button">続行</button>
+              <button id="btnOpSkip" class="op-btn" type="button" hidden>スキップ</button>
+              <button id="btnOpAbort" class="op-btn danger" type="button">中止</button>
+            </div>
           </div>
           <div id="amendBanner" class="amend-banner" hidden>
             <span>直前のコミットを修正中 (amend)</span>
@@ -400,7 +414,7 @@ const LOG_PAGE = 60;
 const AUTO_FETCH_MS = 5 * 60 * 1000;
 
 const STATUS_LABELS = { M: '変更', A: '追加', D: '削除', R: '名前変更', C: 'コピー', U: '未追跡', T: '種別変更', '!': '競合' };
-const OPERATION_LABELS = { merge: 'マージ', 'cherry-pick': 'cherry-pick', revert: 'revert' };
+const OPERATION_LABELS = { merge: 'マージ', rebase: 'リベース', 'cherry-pick': 'cherry-pick', revert: 'revert' };
 const statusClass = (code) => (code === '!' ? 'conflict' : code);
 
 const state = {
@@ -593,6 +607,25 @@ async function demoInvoke(cmd, args = {}) {
     case 'pick_repo_folder':
       showToast('Tauri アプリとして起動するとフォルダ選択ダイアログが開きます');
       return null;
+    case 'ignore-ws': {
+      saveSettings({ ignoreWhitespace: Boolean(req.value) });
+      const ctx = state.currentDiff?.context;
+      if (!ctx) break;
+      if (ctx.kind === 'work') {
+        const f = state.status?.changes.find((c) => c.path === ctx.path);
+        if (f) await openWorkingDiff(f, ctx.group);
+      } else if (ctx.kind === 'commit' && ctx.hash && ctx.path) {
+        await openCommitFileDiff({ hash: ctx.hash, shortHash: ctx.label || ctx.hash.slice(0, 7) }, { path: ctx.path });
+      }
+      break;
+    }
+    case 'restore-file': {
+      const shown = state.currentDiff;
+      const ctx = shown?.context;
+      if (ctx?.kind !== 'commit' || req.diffId !== shown.diffId || ctx.hash !== req.hash || ctx.path !== req.path) break;
+      await restoreFileAt(req.hash, req.path, req.label || ctx.label);
+      break;
+    }
     default:
       return null;
   }
@@ -1070,7 +1103,11 @@ function renderHeader() {
   $('pushLabel').textContent = ahead > 0 ? `Push ${ahead}` : 'Push';
   $('pullLabel').textContent = behind > 0 ? `Pull ${behind}` : 'Pull';
   $('btnPush').classList.toggle('has-count', ahead > 0);
+  $('btnPushMenu').classList.toggle('has-count', ahead > 0);
+  $('btnPushMenu').disabled = !hasRepo() || state.busy.has('push');
   $('btnPull').classList.toggle('has-count', behind > 0);
+  $('btnPullMenu').classList.toggle('has-count', behind > 0);
+  $('btnPullMenu').disabled = !s || state.busy.has('pull:' + state.currentRepo);
   $('btnPush').title = ahead > 0 ? `git push (${ahead} 件のコミットを送信)` : 'git push';
   $('btnPull').title = behind > 0 ? `git pull (${behind} 件の新しいコミットを取得)` : 'git pull';
   renderFetchAge();
@@ -1446,9 +1483,36 @@ function updateCommitState() {
   window.SideGit?.syncSplitPlan?.(stagedCount);
   const conflictCount = state.status ? state.status.changes.filter((c) => c.workStatus === '!').length : 0;
   const operation = state.status && state.status.operation;
+  const opBusy = state.busy.has('operation');
+  const opBanner = $('operationBanner');
+  if (opBanner) {
+    opBanner.hidden = !operation;
+    if (operation) {
+      const opLabel = OPERATION_LABELS[operation] || operation;
+      opBanner.classList.toggle('has-conflict', conflictCount > 0);
+      $('operationBannerText').textContent = conflictCount > 0
+        ? `${opLabel}中 (競合 ${conflictCount} 件)`
+        : `${opLabel}中 (続行できます)`;
+      const btnCont = $('btnOpContinue');
+      btnCont.disabled = opBusy || conflictCount > 0;
+      btnCont.title = conflictCount > 0
+        ? '競合をすべて解消してステージしてから続行してください'
+        : `${opLabel}を続行 (--continue)`;
+      const btnSkip = $('btnOpSkip');
+      btnSkip.hidden = operation === 'merge';
+      btnSkip.disabled = opBusy;
+      btnSkip.title = `このコミットをスキップして次へ進む (--skip)`;
+      const btnAbort = $('btnOpAbort');
+      btnAbort.disabled = opBusy;
+      btnAbort.title = `${opLabel}を中止して元の状態へ戻す (--abort)`;
+    }
+  }
   const btn = $('btnCommit');
   let reason = '';
   if (!hasRepo()) reason = 'リポジトリを開いてください';
+  else if (operation === 'rebase') reason = conflictCount > 0
+    ? `リベース中に競合が ${conflictCount} 件あります。解消してステージ後「続行」を押してください`
+    : 'リベース中です。上の「続行」を押して完了してください';
   else if (conflictCount > 0) reason = `競合が ${conflictCount} 件あります。解消して「＋」でステージしてください`;
   else if (!amend && stagedCount === 0 && !operation) reason = unstagedChanges().length > 0 ? 'ステージされたファイルがありません。行の「＋」でステージしてください' : 'コミットする変更がありません';
   else if (!msg.trim()) reason = 'コミットメッセージを入力してください';
@@ -1851,6 +1915,7 @@ function renderGraph() {
           `;
           fRow._actions = { open: () => openCommitFileDiff(c, cf) };
           fRow._commitFile = cf;
+          fRow._commit = c;
           fRow.addEventListener('click', (e) => {
             e.stopPropagation();
             openCommitFileDiff(c, cf);
@@ -1973,7 +2038,8 @@ async function navigateDiff(dir) {
 }
 
 async function showDiff(diff, context) {
-  const payload = { ...diff, context, nav: navInfo(), diffId: diffRequestId };
+  const ignoreWhitespace = Boolean(loadSettings().ignoreWhitespace);
+  const payload = { ...diff, context, nav: navInfo(), diffId: diffRequestId, ...(ignoreWhitespace ? { ignoreWhitespace: true } : {}) };
   state.currentDiff = payload;
   state.isExpanded = true;
   $('btnToggleDiff').classList.add('active');
@@ -2030,12 +2096,14 @@ async function openWorkingDiff(file, group) {
   const current = beginDiffRequest();
   markSelection(`work:${group}:${file.path}`);
   const untracked = group === 'u' && file.workStatus === 'U';
+  const ignoreWhitespace = Boolean(loadSettings().ignoreWhitespace);
   try {
     const diff = await invoke('get_working_diff', {
       repoPath: state.currentRepo,
       filePath: file.path,
       staged: group === 's',
       isUntracked: untracked,
+      ...(ignoreWhitespace ? { ignoreWhitespace: true } : {}),
     });
     if (!current()) return;
     const conflicted = group === 'u' && file.workStatus === '!';
@@ -2048,16 +2116,44 @@ async function openWorkingDiff(file, group) {
 async function openCommitFileDiff(commit, file) {
   const current = beginDiffRequest();
   markSelection(`commit:${commit.hash}:${file.path}`);
+  const ignoreWhitespace = Boolean(loadSettings().ignoreWhitespace);
   try {
     const diff = await invoke('get_commit_file_diff', {
       repoPath: state.currentRepo,
       hash: commit.hash,
       filePath: file.path,
+      ...(ignoreWhitespace ? { ignoreWhitespace: true } : {}),
     });
     if (!current()) return;
     await showDiff(diff, { kind: 'commit', hash: commit.hash, path: file.path, label: commit.shortHash });
   } catch (err) {
     if (current()) showError(err);
+  }
+}
+
+async function restoreFileAt(hash, filePath, label) {
+  if (!hasRepo() || !hash || !filePath) return false;
+  const repo = state.currentRepo;
+  const version = state.repoVersion;
+  const short = label || String(hash).slice(0, 7);
+  const ok = await askChoice({
+    title: '過去のコミットからファイルを復元しますか?',
+    message: `${short} 時点の「${filePath}」を作業ツリーとステージへ復元します (git checkout ${short} -- ${filePath})。\n現在の未コミットの変更がある場合は上書きされます。`,
+    buttons: [
+      { label: 'キャンセル', value: null, autofocus: true },
+      { label: '復元する', value: true, kind: 'danger' },
+    ],
+  });
+  if (!ok || version !== state.repoVersion) return false;
+  try {
+    await invoke('ctx_restore_file_at', { repoPath: repo, hash, filePath });
+    if (version !== state.repoVersion) return true;
+    await refreshAll(true);
+    if (version === state.repoVersion) showToast(`${short} 時点の ${filePath} を復元しました`, 'success');
+    return true;
+  } catch (err) {
+    if (version === state.repoVersion) showError(err, 'ファイルを復元できませんでした');
+    return false;
   }
 }
 
@@ -2118,6 +2214,25 @@ async function handleDiffRequest(req) {
       } else {
         await rest[Math.min(Math.max(idx, 0), rest.length - 1)].open();
       }
+      break;
+    }
+    case 'ignore-ws': {
+      saveSettings({ ignoreWhitespace: Boolean(req.value) });
+      const ctx = state.currentDiff?.context;
+      if (!ctx) break;
+      if (ctx.kind === 'work') {
+        const f = state.status?.changes.find((c) => c.path === ctx.path);
+        if (f) await openWorkingDiff(f, ctx.group);
+      } else if (ctx.kind === 'commit' && ctx.hash && ctx.path) {
+        await openCommitFileDiff({ hash: ctx.hash, shortHash: ctx.label || ctx.hash.slice(0, 7) }, { path: ctx.path });
+      }
+      break;
+    }
+    case 'restore-file': {
+      const shown = state.currentDiff;
+      const ctx = shown?.context;
+      if (ctx?.kind !== 'commit' || req.diffId !== shown.diffId || ctx.hash !== req.hash || ctx.path !== req.path) break;
+      await restoreFileAt(req.hash, req.path, req.label || ctx.label);
       break;
     }
     default:
@@ -2261,38 +2376,211 @@ async function restoreDockState() {
 }
 
 // ---------------------------------------------------------------------------
+// Ongoing operation controls (continue / skip / abort)
+// ---------------------------------------------------------------------------
+async function handleOperationContinue() {
+  const op = state.status && state.status.operation;
+  if (!hasRepo() || !op) return;
+  const repo = state.currentRepo;
+  const version = state.repoVersion;
+  const label = OPERATION_LABELS[op] || op;
+  await runBusy('operation', null, async () => {
+    updateCommitState();
+    try {
+      await invoke('ctx_continue_op', { repoPath: repo, kind: op });
+      if (version !== state.repoVersion) return;
+      state.commitFilesCache.clear();
+      await refreshAll(true);
+      if (version === state.repoVersion) showToast(`${label}を続行しました`, 'success');
+    } catch (err) {
+      if (version !== state.repoVersion) return;
+      const text = String(err && err.message ? err.message : err);
+      await refreshAll(true);
+      if (version !== state.repoVersion) return;
+      if (text.startsWith('CONFLICT:')) {
+        showToast(`${label}の次のコミットで競合が発生しました`, 'error');
+      } else {
+        showError(err, `${label}を続行できませんでした`);
+      }
+    }
+  });
+  updateCommitState();
+}
+
+async function handleOperationSkip() {
+  const op = state.status && state.status.operation;
+  if (!hasRepo() || !op || op === 'merge') return;
+  const repo = state.currentRepo;
+  const version = state.repoVersion;
+  const label = OPERATION_LABELS[op] || op;
+  const ok = await askChoice({
+    title: `${label}で現在のコミットをスキップしますか?`,
+    message: '現在のコミットの変更は破棄され、次のコミットの適用へ進みます。',
+    buttons: [
+      { label: 'キャンセル', value: null, autofocus: true },
+      { label: 'スキップ (--skip)', value: true, kind: 'danger' },
+    ],
+  });
+  if (!ok || version !== state.repoVersion) return;
+  await runBusy('operation', null, async () => {
+    updateCommitState();
+    try {
+      await invoke('ctx_skip_op', { repoPath: repo, kind: op });
+      if (version !== state.repoVersion) return;
+      state.commitFilesCache.clear();
+      await refreshAll(true);
+      if (version === state.repoVersion) showToast(`${label}のコミットをスキップしました`, 'success');
+    } catch (err) {
+      if (version !== state.repoVersion) return;
+      const text = String(err && err.message ? err.message : err);
+      await refreshAll(true);
+      if (version !== state.repoVersion) return;
+      if (text.startsWith('CONFLICT:')) {
+        showToast(`${label}の次のコミットで競合が発生しました`, 'error');
+      } else {
+        showError(err, `${label}をスキップできませんでした`);
+      }
+    }
+  });
+  updateCommitState();
+}
+
+async function handleOperationAbort() {
+  const op = state.status && state.status.operation;
+  if (!hasRepo() || !op) return;
+  const repo = state.currentRepo;
+  const version = state.repoVersion;
+  const label = OPERATION_LABELS[op] || op;
+  const ok = await askChoice({
+    title: `${label}を中止しますか?`,
+    message: `${label}を中止し、操作前の状態へ戻します (--abort)。`,
+    buttons: [
+      { label: 'キャンセル', value: null, autofocus: true },
+      { label: `${label}を中止`, value: true, kind: 'danger' },
+    ],
+  });
+  if (!ok || version !== state.repoVersion) return;
+  await runBusy('operation', null, async () => {
+    updateCommitState();
+    try {
+      await invoke('ctx_abort_op', { repoPath: repo, kind: op });
+      if (version !== state.repoVersion) return;
+      state.commitFilesCache.clear();
+      await refreshAll(true);
+      if (version === state.repoVersion) showToast(`${label}を中止しました`, 'success');
+    } catch (err) {
+      if (version === state.repoVersion) showError(err, `${label}を中止できませんでした`);
+    }
+  });
+  updateCommitState();
+}
+
+// ---------------------------------------------------------------------------
 // Push / Pull / Fetch
 // ---------------------------------------------------------------------------
-async function handlePush() {
+function isNonFastForwardError(err) {
+  const s = String(err && err.message ? err.message : err);
+  return /non-fast-forward|fetch first|\[rejected\]/i.test(s);
+}
+
+async function handlePush(forceWithLease = false, skipConfirm = false) {
   if (!$('toastUndo').hidden) hideToast();
   if (state.busy.has('commit')) return;
   if (!hasRepo()) return;
   const repo = state.currentRepo;
+  const version = state.repoVersion;
+  if (forceWithLease && !skipConfirm) {
+    const branch = state.status?.branch || '現在のブランチ';
+    const ok = await askChoice({
+      title: 'Force Push (--force-with-lease) を実行しますか?',
+      message: `「${branch}」のリモート履歴をローカルの履歴で上書きします。\n\n--force-with-lease を使うため、最後に fetch した後に他者がリモートへ新しいコミットを Push していた場合は安全に中断されます。続けますか?`,
+      buttons: [
+        { label: 'キャンセル', value: null, autofocus: true },
+        { label: 'Force Push (--force-with-lease)', value: true, kind: 'danger' },
+      ],
+    });
+    if (!ok || version !== state.repoVersion) return;
+  }
+  let offerForce = false;
   await runBusy('push', $('btnPush'), async () => {
+    renderHeader();
     try {
-      await window.SideGitTransfers.run(invoke, 'push', repo, 'ext_push_branch');
+      const args = forceWithLease ? { forceWithLease: true } : {};
+      await window.SideGitTransfers.run(invoke, 'push', repo, 'ext_push_branch', args);
       if (repo !== state.currentRepo) return;
       await refreshAll(true);
-      if (repo === state.currentRepo) showToast('Push が完了しました', 'success');
+      if (repo === state.currentRepo) {
+        showToast(forceWithLease ? 'Force Push (--force-with-lease) が完了しました' : 'Push が完了しました', 'success');
+      }
     } catch (err) {
       if (window.SideGitTransfers.cancelled(err)) {
         showToast(basename(repo) + ' の Push をキャンセルしました');
         if (repo === state.currentRepo) await refreshAll(true);
-      } else showError(err, basename(repo) + ' の Push に失敗しました');
+      } else if (!forceWithLease && repo === state.currentRepo && isNonFastForwardError(err)) {
+        offerForce = true;
+      } else {
+        showError(err, basename(repo) + ' の Push に失敗しました');
+      }
     }
   });
+  renderHeader();
+  if (offerForce && version === state.repoVersion) {
+    const retry = await askChoice({
+      title: 'Push が拒否されました (履歴が分岐しています)',
+      message: 'リモートにローカルと異なる履歴があるため通常 Push できませんでした。\nAmend や Rebase の直後であれば --force-with-lease で安全に上書きできます。',
+      buttons: [
+        { label: '閉じる', value: null, autofocus: true },
+        { label: 'Force Push (--force-with-lease)', value: 'force', kind: 'danger' },
+      ],
+    });
+    if (retry === 'force' && version === state.repoVersion) {
+      await handlePush(true, true);
+    }
+  }
 }
 
-async function handlePull() {
+function openToolbarMenu(anchorEl, items) {
+  if (!window.SideGitContextMenu) return;
+  const r = anchorEl.getBoundingClientRect();
+  window.SideGitContextMenu.show({
+    clientX: r.left,
+    clientY: r.bottom + 2,
+    preventDefault() {},
+    stopPropagation() {},
+  }, items);
+}
+
+function showPullMenu(anchorEl) {
+  if (!hasRepo() || !state.status) return;
+  openToolbarMenu(anchorEl, [
+    { label: 'Pull (通常)', action: () => handlePull('default') },
+    { label: 'Pull --rebase (リベースで取り込む)', action: () => handlePull('rebase') },
+    { label: 'Pull --ff-only (Fast-Forward のみ)', action: () => handlePull('ff-only') },
+  ]);
+}
+
+function showPushMenu(anchorEl) {
+  if (!hasRepo()) return;
+  openToolbarMenu(anchorEl, [
+    { label: 'Push (通常)', action: () => handlePush(false) },
+    { label: 'Force Push (--force-with-lease)…', danger: true, action: () => handlePush(true) },
+  ]);
+}
+
+const PULL_MODE_LABELS = { default: 'Pull', rebase: 'Pull --rebase', 'ff-only': 'Pull --ff-only' };
+
+async function handlePull(mode = 'default') {
+  if (typeof mode !== 'string') mode = 'default';
   if (!hasRepo() || !state.status) return;
   const repo = state.currentRepo;
+  const modeLabel = PULL_MODE_LABELS[mode] || 'Pull';
   if (state.status && state.status.changes.length > 0) {
     const ok = await askChoice({
       title: '未コミットの変更があります',
-      message: `${state.status.changes.length} 件の未コミットの変更があります。Pull で同じファイルが更新されると、競合して Pull が止まることがあります。続けますか?`,
+      message: `${state.status.changes.length} 件の未コミットの変更があります。${modeLabel} で同じファイルが更新されると、競合して止まることがあります。続けますか?`,
       buttons: [
         { label: 'キャンセル', value: null },
-        { label: 'Pull する', value: true, kind: 'primary', autofocus: true },
+        { label: `${modeLabel} する`, value: true, kind: 'primary', autofocus: true },
       ],
     });
     if (!ok) return;
@@ -2301,20 +2589,21 @@ async function handlePull() {
   await runBusy('pull:' + repo, null, async () => {
     renderHeader();
     try {
-      await window.SideGitTransfers.run(invoke, 'pull', repo);
+      const args = mode !== 'default' ? { mode } : {};
+      await window.SideGitTransfers.run(invoke, 'pull', repo, 'pull_repo', args);
       state.lastFetch.set(repo || '__preview__', Date.now());
       if (repo !== state.currentRepo) return;
       state.commitFilesCache.clear();
       await refreshAll(true);
-      if (repo === state.currentRepo) showToast('Pull が完了しました', 'success');
+      if (repo === state.currentRepo) showToast(`${modeLabel} が完了しました`, 'success');
     } catch (err) {
       if (window.SideGitTransfers.cancelled(err)) {
-        showToast(basename(repo) + ' の Pull をキャンセルしました');
+        showToast(basename(repo) + ` の ${modeLabel} をキャンセルしました`);
         if (repo === state.currentRepo) await refreshAll(true);
       } else if (repo === state.currentRepo) {
-        showError(err, 'Pull できませんでした');
+        showError(err, `${modeLabel} できませんでした`);
         await refreshAll(true);
-      } else showError(err, basename(repo) + ' の Pull に失敗しました');
+      } else showError(err, basename(repo) + ` の ${modeLabel} に失敗しました`);
     }
   });
   renderHeader();
@@ -3002,9 +3291,16 @@ function bindEvents() {
   $('btnRefresh').addEventListener('click', () => refreshAll());
   $('btnFetch').addEventListener('click', () => doFetch());
   $('btnCommit').addEventListener('click', handleCommit);
-  $('btnPush').addEventListener('click', handlePush);
-  $('btnPull').addEventListener('click', handlePull);
+  $('btnPush').addEventListener('click', () => handlePush(false));
+  $('btnPush').addEventListener('contextmenu', (e) => { e.preventDefault(); showPushMenu($('btnPush')); });
+  $('btnPushMenu').addEventListener('click', (e) => { e.stopPropagation(); showPushMenu($('btnPush')); });
+  $('btnPull').addEventListener('click', () => handlePull('default'));
+  $('btnPull').addEventListener('contextmenu', (e) => { e.preventDefault(); showPullMenu($('btnPull')); });
+  $('btnPullMenu').addEventListener('click', (e) => { e.stopPropagation(); showPullMenu($('btnPull')); });
   $('btnCancelAmend').addEventListener('click', exitAmendMode);
+  $('btnOpContinue').addEventListener('click', handleOperationContinue);
+  $('btnOpSkip').addEventListener('click', handleOperationSkip);
+  $('btnOpAbort').addEventListener('click', handleOperationAbort);
   $('commitMessage').addEventListener('input', updateCommitState);
 
   $('btnPin').addEventListener('click', async () => {
@@ -3226,7 +3522,7 @@ window.SideGit = Object.assign(window.SideGit || {}, {
   invoke, isTauri, listen, state, $, escapeHtml, loadSettings, saveSettings,
   showToast, showError, askChoice, copyText, runBusy, setBusy, basename, relTime,
   refreshAll, renderAll, selectRepo, enterAmendMode, toggleCommitFiles,
-  handleCheckoutBranch, handleCreateBranch, closeBranchPopover, renderGraph, showDiff,
+  handleCheckoutBranch, handleCreateBranch, closeBranchPopover, renderGraph, showDiff, restoreFileAt,
   markSelection, beginDiffRequest, hasRepo, updateCommitState, undoLastCommit, openWorkingDiff, setExpanded,
   openLogWindow, selectedFilesInGroup, stageFiles, unstageFiles, clearChangeSelection,
 });

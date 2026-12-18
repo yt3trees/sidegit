@@ -115,15 +115,104 @@
     return html;
   }
 
+  function formatBytes(n) {
+    if (n === null || n === undefined) return '';
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function renderImageDiff(img) {
+    if (img.tooLarge) {
+      const b = img.beforeBytes != null ? `変更前: ${formatBytes(img.beforeBytes)}` : '';
+      const a = img.afterBytes != null ? `変更後: ${formatBytes(img.afterBytes)}` : '';
+      const detail = [b, a].filter(Boolean).join(' / ');
+      return `<div class="diff-empty">画像サイズが大きいためプレビューを省略しました${detail ? ` (${escapeHtml(detail)})` : ''}。</div>`;
+    }
+    const hasBefore = Boolean(img.before);
+    const hasAfter = Boolean(img.after);
+    if (!hasBefore && !hasAfter) {
+      return '<div class="diff-empty">画像を表示できませんでした。</div>';
+    }
+    const both = hasBefore && hasAfter;
+    const beforeMeta = formatBytes(img.beforeBytes);
+    const afterMeta = formatBytes(img.afterBytes);
+    const toolbar = both
+      ? `<div class="img-diff-toolbar">
+          <div class="segmented" role="group" aria-label="画像比較モード">
+            <button type="button" class="seg-btn active" data-img-mode="side">並べて比較</button>
+            <button type="button" class="seg-btn" data-img-mode="slider">スライダー</button>
+          </div>
+        </div>`
+      : '';
+    const card = (label, cls, src, meta) => `
+      <div class="img-diff-card ${cls}">
+        <div class="img-diff-head">
+          <span class="img-diff-label">${label}</span>
+          <span class="img-diff-meta"><span class="img-diff-dim"></span>${meta ? `<span>${escapeHtml(meta)}</span>` : ''}</span>
+        </div>
+        <div class="img-diff-stage"><img src="${escapeHtml(src)}" alt="${label}"></div>
+      </div>`;
+    const sideHtml = `<div class="img-diff-side">
+      ${hasBefore ? card('変更前', 'before', img.before, beforeMeta) : ''}
+      ${hasAfter ? card('変更後', 'after', img.after, afterMeta) : ''}
+    </div>`;
+    const sliderHtml = both
+      ? `<div class="img-diff-slider-wrap">
+          <div class="img-diff-slider-stage" style="--pos: 50%">
+            <img class="img-diff-after" src="${escapeHtml(img.after)}" alt="変更後">
+            <img class="img-diff-before" src="${escapeHtml(img.before)}" alt="変更前">
+            <div class="img-diff-divider" aria-hidden="true"></div>
+            <input type="range" class="img-diff-range" min="0" max="100" value="50" aria-label="画像比較スライダー">
+          </div>
+          <div class="img-diff-slider-legend"><span>← 変更前</span><span>変更後 →</span></div>
+        </div>`
+      : '';
+    return `<div class="img-diff-view" data-mode="side">${toolbar}${sideHtml}${sliderHtml}</div>`;
+  }
+
+  function bindImageDiff(bodyEl) {
+    const view = bodyEl && bodyEl.querySelector('.img-diff-view');
+    if (!view) return;
+    view.querySelectorAll('.img-diff-card img').forEach((img) => {
+      const updateDim = () => {
+        if (!img.naturalWidth || !img.naturalHeight) return;
+        const dim = img.closest('.img-diff-card')?.querySelector('.img-diff-dim');
+        if (dim) dim.textContent = `${img.naturalWidth}×${img.naturalHeight}`;
+      };
+      if (img.complete) updateDim();
+      else img.addEventListener('load', updateDim, { once: true });
+    });
+    view.querySelectorAll('[data-img-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.imgMode;
+        view.dataset.mode = mode;
+        view.querySelectorAll('[data-img-mode]').forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+    const range = view.querySelector('.img-diff-range');
+    const stage = view.querySelector('.img-diff-slider-stage');
+    if (range && stage) {
+      range.addEventListener('input', () => {
+        stage.style.setProperty('--pos', `${range.value}%`);
+      });
+    }
+  }
+
   function renderDiffBody(diff, mode) {
     if (!diff) {
       return '<div class="diff-empty">変更ファイル、またはコミット内のファイルをクリックすると差分が表示されます。</div>';
+    }
+    if (diff.imageDiff) {
+      return renderImageDiff(diff.imageDiff);
     }
     if (diff.isBinary) {
       return '<div class="diff-empty">バイナリファイルのためテキスト差分を表示できません。</div>';
     }
     if (!diff.hunks || diff.hunks.length === 0) {
-      return '<div class="diff-empty">差分はありません。</div>';
+      return diff.ignoreWhitespace
+        ? '<div class="diff-empty">空白以外の差分はありません。</div>'
+        : '<div class="diff-empty">差分はありません。</div>';
     }
     let html = '';
     diff.hunks.forEach((hunk, idx) => {
@@ -152,6 +241,7 @@
   const DEFAULT_SETTINGS = {
     diffMode: 'unified',
     diffSide: 'auto',
+    ignoreWhitespace: false,
     pinned: true,
     autoFetch: true,
     lastRepo: '',
@@ -177,5 +267,5 @@
     return next;
   }
 
-  global.SideGitDiff = { escapeHtml, renderDiffBody, jumpHunk, loadSettings, saveSettings };
+  global.SideGitDiff = { escapeHtml, renderDiffBody, bindImageDiff, jumpHunk, loadSettings, saveSettings };
 })(window);

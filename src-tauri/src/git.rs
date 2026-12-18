@@ -105,18 +105,43 @@ pub struct DiffHunk {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ImageDiff {
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub before_bytes: Option<u64>,
+    pub after_bytes: Option<u64>,
+    pub too_large: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DiffResult {
     pub title: String,
     pub additions: u32,
     pub deletions: u32,
     pub is_binary: bool,
     pub hunks: Vec<DiffHunk>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_diff: Option<ImageDiff>,
 }
 
 /// パス (pathspec) はワイルドカードとして解釈せず、名前どおりに一致させる。
 /// "[x]y.txt" を "xy.txt" にも一致させてしまい、別のファイルを削除・ステージするのを防ぐ
 pub(crate) async fn run_git(repo_path: &str, args: &[&str]) -> Result<String, String> {
     run_git_inner(repo_path, args, false, true).await
+}
+
+/// エディタ起動を抑止して git コマンドを実行する (`--continue` / `--skip` 用)。
+/// Git は `GIT_EDITOR` を `core.editor` より優先するため、環境変数も上書きする。
+pub(crate) async fn run_git_no_editor(repo_path: &str, args: &[&str]) -> Result<String, String> {
+    let mut cmd = git_command(repo_path, args, true, true);
+    cmd.env("GIT_EDITOR", "true");
+    cmd.env("EDITOR", "true");
+    let output = cmd
+        .output()
+        .await
+        .map_err(|e| format!("git コマンドの実行に失敗しました: {e}"))?;
+    git_result(output)
 }
 
 pub(crate) async fn run_push(repo_path: &str, extra: &[&str], progress: Progress) -> Result<String, String> {
@@ -313,10 +338,13 @@ pub async fn get_repo_status(repo_path: &str) -> Result<RepoStatus, String> {
     })
 }
 
-/// マージ / cherry-pick / revert の途中かを .git 内のファイルで判定する (worktree にも対応)
+/// マージ / リベース / cherry-pick / revert の途中かを .git 内のファイル/ディレクトリで判定する (worktree にも対応)
 async fn detect_operation(repo_path: &str) -> Option<String> {
     let git_dir = run_git(repo_path, &["rev-parse", "--absolute-git-dir"]).await.ok()?;
     let git_dir = Path::new(git_dir.trim());
+    if git_dir.join("rebase-merge").is_dir() || git_dir.join("rebase-apply").is_dir() {
+        return Some("rebase".to_string());
+    }
     [("MERGE_HEAD", "merge"), ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert")]
         .iter()
         .find(|(f, _)| git_dir.join(f).is_file())
@@ -535,8 +563,14 @@ pub async fn push_repo(repo_path: &str) -> Result<String, String> {
     run_push(repo_path, &[], Progress::new(|_| Ok(()))).await
 }
 
-pub async fn pull_repo(repo_path: &str, progress: Progress) -> Result<String, String> {
-    run_transfer(repo_path, &["pull", "--progress"], progress).await
+pub async fn pull_repo(repo_path: &str, progress: Progress, mode: Option<&str>) -> Result<String, String> {
+    let args: &[&str] = match mode.unwrap_or("default") {
+        "" | "default" => &["pull", "--progress"],
+        "rebase" => &["pull", "--rebase", "--progress"],
+        "ff-only" => &["pull", "--ff-only", "--progress"],
+        _ => return Err("不正な Pull 方式です".to_string()),
+    };
+    run_transfer(repo_path, args, progress).await
 }
 
 pub async fn list_branches(repo_path: &str) -> Result<Vec<BranchItem>, String> {
@@ -925,7 +959,94 @@ pub(crate) fn parse_unified_diff(title: String, raw_diff: &str) -> DiffResult {
         deletions,
         is_binary,
         hunks,
+        image_diff: None,
     }
+}
+
+const IMAGE_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+pub(crate) fn image_mime(path: &str) -> Option<&'static str> {
+    let ext = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "ico" => Some("image/x-icon"),
+        "avif" => Some("image/avif"),
+        _ => None,
+    }
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 0x3f) as usize] as char } else { '=' });
+    }
+    out
+}
+
+async fn run_git_bytes(repo_path: &str, args: &[&str]) -> Option<Vec<u8>> {
+    let output = git_command(repo_path, args, true, false).output().await.ok()?;
+    if output.status.success() {
+        Some(output.stdout)
+    } else {
+        None
+    }
+}
+
+pub(crate) async fn build_image_diff(
+    repo_path: &str,
+    file_path: &str,
+    before_spec: Option<&str>,
+    after_spec: Option<&str>,
+    after_worktree: bool,
+) -> Option<ImageDiff> {
+    let mime = image_mime(file_path)?;
+    let before_raw = match before_spec {
+        Some(spec) => run_git_bytes(repo_path, &["show", spec]).await,
+        None => None,
+    };
+    let after_raw = if after_worktree {
+        tokio::fs::read(Path::new(repo_path).join(file_path)).await.ok()
+    } else if let Some(spec) = after_spec {
+        run_git_bytes(repo_path, &["show", spec]).await
+    } else {
+        None
+    };
+    if before_raw.is_none() && after_raw.is_none() {
+        return None;
+    }
+    let before_bytes = before_raw.as_ref().map(|b| b.len() as u64);
+    let after_bytes = after_raw.as_ref().map(|b| b.len() as u64);
+    let too_large = before_raw.as_ref().is_some_and(|b| b.len() > IMAGE_MAX_BYTES)
+        || after_raw.as_ref().is_some_and(|b| b.len() > IMAGE_MAX_BYTES);
+    if too_large {
+        return Some(ImageDiff {
+            before: None,
+            after: None,
+            before_bytes,
+            after_bytes,
+            too_large: true,
+        });
+    }
+    let to_url = |raw: Option<Vec<u8>>| raw.map(|b| format!("data:{mime};base64,{}", encode_base64(&b)));
+    Some(ImageDiff {
+        before: to_url(before_raw),
+        after: to_url(after_raw),
+        before_bytes,
+        after_bytes,
+        too_large: false,
+    })
 }
 
 pub async fn get_working_diff(
@@ -933,6 +1054,7 @@ pub async fn get_working_diff(
     file_path: &str,
     staged: bool,
     is_untracked: bool,
+    ignore_whitespace: bool,
 ) -> Result<DiffResult, String> {
     if is_untracked {
         let full_path = Path::new(repo_path).join(file_path);
@@ -976,6 +1098,7 @@ pub async fn get_working_diff(
                     header: header.to_string(),
                     lines,
                 }],
+                image_diff: None,
             });
         }
         let bytes = tokio::fs::read(&full_path)
@@ -983,12 +1106,14 @@ pub async fn get_working_diff(
             .map_err(|e| format!("ファイルの読み込みに失敗しました: {e}"))?;
 
         if bytes.iter().take(8000).any(|&b| b == 0) {
+            let image_diff = build_image_diff(repo_path, file_path, None, None, true).await;
             return Ok(DiffResult {
                 title: file_path.to_string(),
                 additions: 0,
                 deletions: 0,
                 is_binary: true,
                 hunks: Vec::new(),
+                image_diff,
             });
         }
 
@@ -1012,33 +1137,68 @@ pub async fn get_working_diff(
                 header: format!("@@ -0,0 +1,{additions} @@ (新規ファイル)"),
                 lines,
             }],
+            image_diff: None,
         });
     }
 
     // ステージ済み / 未ステージのどちらかの差分だけを返す (もう一方へは切り替えない。
     // 切り替えるとラベルと中身が食い違い、hunk 操作も失敗する)
-    let raw = if staged {
-        run_git(repo_path, &["diff", "--cached", "--", file_path]).await?
-    } else {
-        run_git(repo_path, &["diff", "--", file_path]).await?
-    };
+    let mut args = vec!["diff"];
+    if staged {
+        args.push("--cached");
+    }
+    if ignore_whitespace {
+        args.push("-w");
+    }
+    args.push("--");
+    args.push(file_path);
+    let raw = run_git(repo_path, &args).await?;
 
-    Ok(parse_unified_diff(file_path.to_string(), &raw))
+    let mut res = parse_unified_diff(file_path.to_string(), &raw);
+    if res.is_binary && image_mime(file_path).is_some() {
+        let before_spec = if staged {
+            format!("HEAD:{file_path}")
+        } else {
+            format!(":{file_path}")
+        };
+        let after_spec = if staged {
+            Some(format!(":{file_path}"))
+        } else {
+            None
+        };
+        res.image_diff = build_image_diff(
+            repo_path,
+            file_path,
+            Some(&before_spec),
+            after_spec.as_deref(),
+            !staged,
+        )
+        .await;
+    }
+    Ok(res)
 }
 
 pub async fn get_commit_file_diff(
     repo_path: &str,
     hash: &str,
     file_path: &str,
+    ignore_whitespace: bool,
 ) -> Result<DiffResult, String> {
-    let raw = run_git(
-        repo_path,
-        &["show", "-m", "--first-parent", "--format=", hash, "--", file_path],
-    )
-    .await?;
+    let mut args = vec!["show", "-m", "--first-parent"];
+    if ignore_whitespace {
+        args.push("-w");
+    }
+    args.extend(["--format=", hash, "--", file_path]);
+    let raw = run_git(repo_path, &args).await?;
 
     let short = &hash[..hash.len().min(7)];
-    Ok(parse_unified_diff(format!("{short} · {file_path}"), &raw))
+    let mut res = parse_unified_diff(format!("{short} · {file_path}"), &raw);
+    if res.is_binary && image_mime(file_path).is_some() {
+        let before = format!("{hash}^:{file_path}");
+        let after = format!("{hash}:{file_path}");
+        res.image_diff = build_image_diff(repo_path, file_path, Some(&before), Some(&after), false).await;
+    }
+    Ok(res)
 }
 
 #[cfg(test)]
@@ -1100,7 +1260,7 @@ mod tests {
                 tauri::ipc::InvokeResponseBody::Json(line) if line.starts_with('"')
             )));
             assert!(!client.join("test.txt").exists());
-            pull_repo(path, Progress::new(|_| Ok(()))).await.unwrap();
+            pull_repo(path, Progress::new(|_| Ok(())), None).await.unwrap();
             assert_eq!(std::fs::read_to_string(client.join("test.txt")).unwrap(), "updated");
             sh(&client, &["checkout", "-qb", "publish"]);
             sh(&client, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "publish"]);
@@ -1109,7 +1269,7 @@ mod tests {
                 tx.send(msg).unwrap();
                 Ok(())
             });
-            crate::ext_branches::ext_push_branch(path.into(), progress).await.unwrap();
+            crate::ext_branches::ext_push_branch(path.into(), progress, None).await.unwrap();
             assert!(rx.try_iter().any(|msg| matches!(msg,
                 tauri::ipc::InvokeResponseBody::Json(line) if line.contains('%')
             )));
@@ -1139,7 +1299,7 @@ mod tests {
         let staged = || sh(&dir, &["diff", "--cached", "--name-only"]);
 
         tauri::async_runtime::block_on(async {
-            let d = get_working_diff(repo, "[ab].md", false, false).await.unwrap();
+            let d = get_working_diff(repo, "[ab].md", false, false, false).await.unwrap();
             assert_eq!((d.hunks.len(), d.additions, d.deletions), (1, 1, 1));
 
             stage_file(repo, "[ab].md").await.unwrap();

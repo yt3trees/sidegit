@@ -1,6 +1,6 @@
 //! 画面に渡す状態と実際の作業ツリー・インデックスを照合する。
 //! 各テストは専用のローカルリポジトリだけを使い、外部リモートには接続しない。
-use crate::{ext_branches, ext_history, ext_search, ext_stash, git};
+use crate::{ext_branches, ext_ctxmenu, ext_history, ext_logview, ext_search, ext_stash, git};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -188,7 +188,7 @@ fn partially_staged_file_shows_two_independent_diffs() {
     let file = &status.changes[0];
     assert!(file.staged && file.unstaged);
     for (staged, expected) in [(true, ["original", "index"]), (false, ["index", "work"])] {
-        let diff = block_on(git::get_working_diff(r.path(), "note.txt", staged, false)).unwrap();
+        let diff = block_on(git::get_working_diff(r.path(), "note.txt", staged, false, false)).unwrap();
         let lines: Vec<_> = diff.hunks[0]
             .lines
             .iter()
@@ -260,6 +260,7 @@ fn binary_file_has_no_selectable_lines_before_or_after_staging() {
             "image.bin",
             staged,
             !staged,
+            false,
         ))
         .unwrap();
         assert!(diff.is_binary && diff.hunks.is_empty());
@@ -782,4 +783,265 @@ fn worktree_protects_unreferenced_head_and_ignored_files() {
     repo.write("detached/ignored.txt", "keep");
     assert!(remove().unwrap_err().contains("ignore"));
     assert_eq!(repo.read("detached/ignored.txt"), "keep");
+}
+
+#[test]
+fn merge_conflict_resolve_ours_theirs_and_continue() {
+    let repo = Repo::seeded();
+    repo.commit("keep.txt", "base\n", "add keep");
+    repo.commit("gone.txt", "base\n", "add gone");
+    repo.git(&["checkout", "-qb", "feature"]);
+    repo.commit("note.txt", "feature-note\n", "feature note");
+    repo.commit("keep.txt", "feature-keep\n", "feature keep");
+    repo.git(&["rm", "-q", "gone.txt"]);
+    repo.git(&["commit", "-qm", "feature removes gone"]);
+
+    repo.git(&["checkout", "-q", "main"]);
+    repo.commit("note.txt", "main-note\n", "main note");
+    repo.commit("keep.txt", "main-keep\n", "main keep");
+    repo.commit("gone.txt", "main-edited-gone\n", "main edits gone");
+
+    let err = block_on(ext_branches::ext_merge_branch(repo.path().into(), "feature".into())).unwrap_err();
+    assert!(err.starts_with("CONFLICT:"));
+
+    let st = repo.status();
+    assert_eq!(st.operation.as_deref(), Some("merge"));
+    assert!(st.changes.iter().filter(|c| c.conflicted).count() == 3);
+
+    // 未解消の競合が残っているうちは continue できない
+    assert!(block_on(ext_ctxmenu::ctx_continue_op(repo.path().into(), "merge".into())).is_err());
+
+    // note.txt は ours、keep.txt は theirs、gone.txt (modify/delete) は theirs (削除) を採用
+    block_on(ext_ctxmenu::ctx_resolve_conflict(repo.path().into(), "note.txt".into(), "ours".into())).unwrap();
+    block_on(ext_ctxmenu::ctx_resolve_conflict(repo.path().into(), "keep.txt".into(), "theirs".into())).unwrap();
+    block_on(ext_ctxmenu::ctx_resolve_conflict(repo.path().into(), "gone.txt".into(), "theirs".into())).unwrap();
+
+    block_on(ext_ctxmenu::ctx_continue_op(repo.path().into(), "merge".into())).unwrap();
+
+    let after = repo.status();
+    assert_eq!(after.operation, None);
+    assert!(after.changes.is_empty());
+    assert_eq!(repo.read("note.txt"), "main-note\n");
+    assert_eq!(repo.read("keep.txt"), "feature-keep\n");
+    assert!(!repo.0.join("gone.txt").exists());
+}
+
+#[test]
+fn rebase_conflict_resolve_continue_skip_and_abort() {
+    let repo = Repo::seeded();
+    repo.git(&["checkout", "-qb", "topic"]);
+    repo.commit("note.txt", "topic-1\n", "topic first");
+    repo.commit("note.txt", "topic-2\n", "topic second");
+
+    repo.git(&["checkout", "-q", "main"]);
+    repo.commit("note.txt", "main-1\n", "main update");
+
+    repo.git(&["checkout", "-q", "topic"]);
+    let err = block_on(ext_logview::lv_rebase(repo.path().into(), "main".into())).unwrap_err();
+    assert!(err.starts_with("CONFLICT:"));
+
+    // rebase-merge を検出して operation == "rebase" を返す
+    let st = repo.status();
+    assert_eq!(st.operation.as_deref(), Some("rebase"));
+    assert!(st.changes.iter().any(|c| c.path == "note.txt" && c.conflicted));
+
+    // 1 つ目のコミットは ours (リベース先 main-1) を採用して続行 -> 2 つ目で確実に競合する
+    block_on(ext_ctxmenu::ctx_resolve_conflict(repo.path().into(), "note.txt".into(), "ours".into())).unwrap();
+    let next_err = block_on(ext_ctxmenu::ctx_continue_op(repo.path().into(), "rebase".into())).unwrap_err();
+    assert!(next_err.starts_with("CONFLICT:"), "unexpected error: {next_err}");
+    // 2 つ目のコミットをスキップしてリベースを完了
+    block_on(ext_ctxmenu::ctx_skip_op(repo.path().into(), "rebase".into())).unwrap();
+
+    let done = repo.status();
+    assert_eq!(done.operation, None);
+    assert_eq!(repo.read("note.txt"), "main-1\n");
+
+    // 別ブランチでリベース競合 -> abort で元の HEAD に戻る
+    repo.git(&["checkout", "-qb", "abort-case", "main~1"]);
+    repo.commit("note.txt", "abort-side\n", "abort side");
+    let before_head = repo.git(&["rev-parse", "HEAD"]);
+    assert!(block_on(ext_logview::lv_rebase(repo.path().into(), "main".into())).unwrap_err().starts_with("CONFLICT:"));
+    assert_eq!(repo.status().operation.as_deref(), Some("rebase"));
+    block_on(ext_ctxmenu::ctx_abort_op(repo.path().into(), "rebase".into())).unwrap();
+    assert_eq!(repo.status().operation, None);
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), before_head);
+}
+
+#[test]
+fn cherry_pick_conflict_resolve_and_continue() {
+    let repo = Repo::seeded();
+    repo.git(&["checkout", "-qb", "pick-src"]);
+    repo.commit("note.txt", "from-src\n", "source commit");
+    let src_hash = repo.git(&["rev-parse", "HEAD"]);
+
+    repo.git(&["checkout", "-q", "main"]);
+    repo.commit("note.txt", "on-main\n", "main commit");
+
+    let err = block_on(ext_ctxmenu::ctx_cherry_pick(repo.path().into(), src_hash)).unwrap_err();
+    assert!(err.starts_with("CONFLICT:"));
+    assert_eq!(repo.status().operation.as_deref(), Some("cherry-pick"));
+
+    block_on(ext_ctxmenu::ctx_resolve_conflict(repo.path().into(), "note.txt".into(), "theirs".into())).unwrap();
+    block_on(ext_ctxmenu::ctx_continue_op(repo.path().into(), "cherry-pick".into())).unwrap();
+
+    assert_eq!(repo.status().operation, None);
+    assert_eq!(repo.read("note.txt"), "from-src\n");
+}
+
+#[test]
+fn force_with_lease_push_and_pull_modes() {
+    let remote = Repo::new();
+    remote.git(&["config", "--local", "receive.denyCurrentBranch", "ignore"]);
+    let bare_path = remote.0.join("bare.git");
+    remote.git(&["init", "--bare", "-q", bare_path.to_str().unwrap()]);
+
+    let a = Repo::seeded();
+    a.git(&["remote", "add", "origin", bare_path.to_str().unwrap()]);
+    block_on(ext_branches::ext_push_branch(a.path().into(), git::Progress::new(|_| Ok(())), None)).unwrap();
+
+    // 第 2 クライアント b を作成してリモートから取得
+    let b = Repo::new();
+    b.git(&["remote", "add", "origin", bare_path.to_str().unwrap()]);
+    b.git(&["fetch", "-q", "origin"]);
+    b.git(&["checkout", "-q", "-B", "main", "origin/main"]);
+
+    // a がコミットして Push
+    a.commit("a.txt", "from-a\n", "commit a");
+    block_on(ext_branches::ext_push_branch(a.path().into(), git::Progress::new(|_| Ok(())), None)).unwrap();
+
+    // b は独自コミットを積んだ状態で --ff-only は失敗し、--rebase は成功する
+    b.commit("b.txt", "from-b\n", "commit b");
+    assert!(block_on(git::pull_repo(b.path(), git::Progress::new(|_| Ok(())), Some("invalid"))).is_err());
+    assert!(block_on(git::pull_repo(b.path(), git::Progress::new(|_| Ok(())), Some("ff-only"))).is_err());
+    block_on(git::pull_repo(b.path(), git::Progress::new(|_| Ok(())), Some("rebase"))).unwrap();
+    assert!(b.0.join("a.txt").exists() && b.0.join("b.txt").exists());
+    // マージコミットが作られず直線履歴であること
+    assert_eq!(b.git(&["rev-list", "--merges", "--count", "HEAD"]), "0");
+
+    // b を Push 後、a で amend すると通常 Push は拒否される
+    block_on(ext_branches::ext_push_branch(b.path().into(), git::Progress::new(|_| Ok(())), None)).unwrap();
+    a.commit("a.txt", "amended-a\n", "amend a");
+    a.git(&["commit", "--amend", "-qm", "amended a"]);
+    assert!(block_on(ext_branches::ext_push_branch(a.path().into(), git::Progress::new(|_| Ok(())), None)).is_err());
+    // a はまだ b の Push を fetch していないため --force-with-lease も安全に拒否される
+    assert!(block_on(ext_branches::ext_push_branch(a.path().into(), git::Progress::new(|_| Ok(())), Some(true))).is_err());
+
+    // b で直前コミットを amend した場合はリモートと一致しているので --force-with-lease が成功する
+    b.git(&["commit", "--amend", "-qm", "amended b"]);
+    assert!(block_on(ext_branches::ext_push_branch(b.path().into(), git::Progress::new(|_| Ok(())), None)).is_err());
+    block_on(ext_branches::ext_push_branch(b.path().into(), git::Progress::new(|_| Ok(())), Some(true))).unwrap();
+    assert_eq!(
+        b.git(&["rev-parse", "HEAD"]),
+        b.git(&["rev-parse", "origin/main"])
+    );
+}
+
+#[test]
+fn tag_create_push_and_delete_local_and_remote() {
+    let remote = Repo::new();
+    let bare_path = remote.0.join("bare.git");
+    remote.git(&["init", "--bare", "-q", bare_path.to_str().unwrap()]);
+
+    let repo = Repo::seeded();
+    repo.git(&["remote", "add", "origin", bare_path.to_str().unwrap()]);
+    block_on(ext_branches::ext_push_branch(repo.path().into(), git::Progress::new(|_| Ok(())), None)).unwrap();
+
+    // タグと同名のブランチを作って Push しておき、タグ操作がブランチを壊さないことを検証する
+    repo.git(&["branch", "v1.0"]);
+    repo.git(&["push", "-q", "origin", "refs/heads/v1.0"]);
+
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    block_on(ext_ctxmenu::ctx_create_tag(repo.path().into(), "v1.0".into(), head.clone(), Some("release 1.0".into()))).unwrap();
+    block_on(ext_ctxmenu::ctx_push_tag(repo.path().into(), "v1.0".into(), None, git::Progress::new(|_| Ok(())))).unwrap();
+
+    let remote_tags = repo.git(&["ls-remote", "--tags", "origin", "refs/tags/v1.0"]);
+    assert!(!remote_tags.is_empty());
+
+    // リモートタグ削除後も同名のリモートブランチは残っていること
+    block_on(ext_ctxmenu::ctx_delete_remote_tag(repo.path().into(), "v1.0".into(), None)).unwrap();
+    assert!(repo.git(&["ls-remote", "--tags", "origin", "refs/tags/v1.0"]).is_empty());
+    assert!(!repo.git(&["ls-remote", "--heads", "origin", "refs/heads/v1.0"]).is_empty());
+
+    // ローカルタグ削除
+    block_on(ext_ctxmenu::ctx_delete_tag(repo.path().into(), "v1.0".into())).unwrap();
+    assert!(repo.git(&["tag", "-l", "v1.0"]).is_empty());
+}
+
+#[test]
+fn ignore_whitespace_diff_hides_indent_only_changes() {
+    let repo = Repo::seeded();
+    repo.commit("code.rs", "fn main() {\n    println!(\"hi\");\n}\n", "initial code");
+    // インデントのみ変更
+    repo.write("code.rs", "fn main() {\n        println!(\"hi\");\n}\n");
+
+    let normal = block_on(git::get_working_diff(repo.path(), "code.rs", false, false, false)).unwrap();
+    assert!(!normal.hunks.is_empty());
+    let ignored = block_on(git::get_working_diff(repo.path(), "code.rs", false, false, true)).unwrap();
+    assert!(ignored.hunks.is_empty());
+
+    repo.git(&["add", "code.rs"]);
+    repo.git(&["commit", "-qm", "reindent"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let commit_normal = block_on(git::get_commit_file_diff(repo.path(), &head, "code.rs", false)).unwrap();
+    assert!(!commit_normal.hunks.is_empty());
+    let commit_ignored = block_on(git::get_commit_file_diff(repo.path(), &head, "code.rs", true)).unwrap();
+    assert!(commit_ignored.hunks.is_empty());
+}
+
+#[test]
+fn image_diff_encodes_before_and_after_png_data_urls() {
+    // バイナリ判定 (0x00 を含む) される PNG ヘッダ付きダミーバイト列
+    let png_v1: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01version1";
+    let png_v2: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01version2-updated";
+
+    let repo = Repo::seeded();
+    // 未追跡 PNG
+    fs::write(repo.0.join("icon.png"), png_v1).unwrap();
+    let untracked = block_on(git::get_working_diff(repo.path(), "icon.png", false, true, false)).unwrap();
+    assert!(untracked.is_binary);
+    let img_u = untracked.image_diff.expect("untracked PNG should include image_diff");
+    assert!(img_u.before.is_none());
+    assert!(img_u.after.as_deref().unwrap().starts_with("data:image/png;base64,"));
+    assert_eq!(img_u.after_bytes, Some(png_v1.len() as u64));
+    assert!(!img_u.too_large);
+
+    repo.git(&["add", "icon.png"]);
+    repo.git(&["commit", "-qm", "add icon"]);
+
+    // 更新 (未ステージ)
+    fs::write(repo.0.join("icon.png"), png_v2).unwrap();
+    let unstaged = block_on(git::get_working_diff(repo.path(), "icon.png", false, false, false)).unwrap();
+    let img_w = unstaged.image_diff.expect("modified PNG should include image_diff");
+    assert!(img_w.before.as_deref().unwrap().starts_with("data:image/png;base64,"));
+    assert!(img_w.after.as_deref().unwrap().starts_with("data:image/png;base64,"));
+    assert_ne!(img_w.before, img_w.after);
+    assert_eq!(img_w.before_bytes, Some(png_v1.len() as u64));
+    assert_eq!(img_w.after_bytes, Some(png_v2.len() as u64));
+
+    // コミット差分でも before / after 両方取れること
+    repo.git(&["add", "icon.png"]);
+    repo.git(&["commit", "-qm", "update icon"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let commit_diff = block_on(git::get_commit_file_diff(repo.path(), &head, "icon.png", false)).unwrap();
+    let img_c = commit_diff.image_diff.expect("commit PNG diff should include image_diff");
+    assert_eq!(img_c.before, img_w.before);
+    assert_eq!(img_c.after, img_w.after);
+}
+
+#[test]
+fn restore_file_at_commit_restores_old_version_and_rejects_missing() {
+    let repo = Repo::seeded();
+    repo.commit("target.txt", "v1\n", "v1");
+    let v1 = repo.git(&["rev-parse", "HEAD"]);
+    repo.commit("other.txt", "keep-other\n", "add other");
+    repo.commit("target.txt", "v2\n", "v2");
+
+    // 存在しないファイルや不正パスは拒否
+    assert!(block_on(ext_ctxmenu::ctx_restore_file_at(repo.path().into(), v1.clone(), "other.txt".into())).is_err());
+    assert!(block_on(ext_ctxmenu::ctx_restore_file_at(repo.path().into(), v1.clone(), "../escape.txt".into())).is_err());
+
+    // v1 時点の target.txt だけを復元
+    block_on(ext_ctxmenu::ctx_restore_file_at(repo.path().into(), v1, "target.txt".into())).unwrap();
+    assert_eq!(repo.read("target.txt"), "v1\n");
+    assert_eq!(repo.read("other.txt"), "keep-other\n");
 }

@@ -79,7 +79,8 @@ const test = base.extend({
           case 'worktree_diff': return { title: args.filePath, hunks: [] };
           case 'get_commit_log': return [{
             hash: 'ab12345678', shortHash: 'ab12345', subject: '前の件名', author: 'dev',
-            timestamp: 1700000000, refs: [{ label: status.branch, kind: 'head' }],
+            timestamp: 1700000000,
+            refs: [{ label: status.branch, kind: 'head' }].concat((git.tags || []).map(label => ({ label, kind: 'tag' }))),
             parents: git.undo.hasParent ? ['ab00000000'] : [], lane: 0, parentLanes: [], activeLanes: [0],
           }];
           case 'get_commit_files': return structuredClone(git.files);
@@ -167,13 +168,30 @@ const test = base.extend({
           // これらは返り値を使わない。呼び出し先や回数を各テストで検証する。
           case 'ui_ready':
           case 'notify_new_commits':
+          case 'ctx_resolve_conflict':
+            for (const file of status.changes) {
+              if (file.path === args.filePath) {
+                file.indexStatus = 'M';
+                file.workStatus = '.';
+                file.conflicted = false;
+              }
+            }
+            break;
+          case 'ctx_restore_file_at': break;
+          case 'ctx_continue_op':
+          case 'ctx_skip_op':
+          case 'ctx_abort_op':
+            status.operation = null;
+            break;
           case 'ctx_checkout_detached':
           case 'ctx_reset_to':
           case 'ctx_create_tag':
+          case 'ctx_delete_tag':
+          case 'ctx_push_tag':
+          case 'ctx_delete_remote_tag':
           case 'ctx_create_branch_at':
           case 'ctx_cherry_pick':
           case 'ctx_revert_commit':
-          case 'ctx_abort_op':
           case 'ctx_reveal_in_explorer':
           case 'ctx_open_default':
           case 'ext_rename_branch':

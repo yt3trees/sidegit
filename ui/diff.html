@@ -23,6 +23,7 @@
           <button id="btnStageToggle" class="btn-subtle" type="button" title="このファイルを Stage / Unstage">Stage</button>
           <button id="btnDiscardDiff" class="btn-subtle danger" type="button" title="このファイルの変更を破棄" hidden>破棄</button>
         </div>
+        <button id="btnRestoreFile" class="btn-subtle" type="button" title="このコミット時点のファイルを作業ツリーに復元 (git checkout <hash> -- <path>)" hidden>この時点へ復元</button>
         <div class="diff-btn-group" id="diffFileNav">
           <button id="btnPrevFile" class="btn-subtle icon-only" type="button" title="前のファイル (Alt+↑ / K)" aria-label="前のファイル" disabled>
             <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4L6 8l4 4"/></svg>
@@ -46,6 +47,7 @@
           </svg>
           <span id="diffSideLabel">右へ移動</span>
         </button>
+        <button id="btnIgnoreWs" class="btn-subtle" type="button" title="空白・インデント変更を無視 (-w)" aria-pressed="false">空白無視</button>
         <div class="segmented" role="group" aria-label="Diff 表示モード">
           <button id="btnUnified" class="seg-btn active" type="button">Unified</button>
           <button id="btnSplit" class="seg-btn" type="button">Split</button>
@@ -67,7 +69,7 @@
   <script src="js/history-view.js"></script>
   <script>
 (() => {
-  const { renderDiffBody, jumpHunk, loadSettings, saveSettings } = window.SideGitDiff;
+  const { renderDiffBody, bindImageDiff, jumpHunk, loadSettings, saveSettings } = window.SideGitDiff;
 
   function getInvoke() {
     if (window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === 'function') {
@@ -94,7 +96,7 @@
 
   function sendRequest(payload) {
     // メイン画面が別の差分へ移った後に届いた操作を識別する。
-    if (currentDiff && ['stage', 'unstage', 'discard', 'hunk-apply'].includes(payload.action)) {
+    if (currentDiff && ['stage', 'unstage', 'discard', 'hunk-apply', 'restore-file'].includes(payload.action)) {
       payload.diffId = currentDiff.diffId;
     }
     if (isTauri) {
@@ -107,11 +109,14 @@
   const $ = (id) => document.getElementById(id);
   let currentDiff = null;
   let diffMode = loadSettings().diffMode === 'split' ? 'split' : 'unified';
+  let ignoreWhitespace = Boolean(loadSettings().ignoreWhitespace);
   let currentSide = 'left';
 
   function applyModeButtons() {
     $('btnUnified').classList.toggle('active', diffMode === 'unified');
     $('btnSplit').classList.toggle('active', diffMode === 'split');
+    $('btnIgnoreWs').classList.toggle('active', ignoreWhitespace);
+    $('btnIgnoreWs').setAttribute('aria-pressed', String(ignoreWhitespace));
   }
 
   function updateSideLabel(side) {
@@ -132,6 +137,7 @@
     if (!currentDiff) {
       badgeEl.hidden = true;
       workActions.hidden = true;
+      $('btnRestoreFile').hidden = true;
       titleEl.textContent = 'ファイルを選択してください';
       titleEl.title = '';
       statsEl.innerHTML = '';
@@ -162,6 +168,7 @@
     } else {
       workActions.hidden = true;
     }
+    $('btnRestoreFile').hidden = !(ctx && ctx.kind === 'commit' && ctx.hash && ctx.path);
 
     const nav = currentDiff.nav || { index: -1, total: 0 };
     const hasNav = nav.total > 1 && nav.index >= 0;
@@ -177,12 +184,16 @@
     if (currentDiff.view && window.SideGitHistoryView) {
       statsEl.innerHTML = '';
       workActions.hidden = true;
+      $('btnRestoreFile').hidden = true;
       window.SideGitHistoryView.render(currentDiff.view, bodyEl, sendRequest);
       return;
     }
     if (window.SideGitHistoryView) window.SideGitHistoryView.leave(bodyEl);
-    statsEl.innerHTML = `<span class="add">+${currentDiff.additions || 0}</span><span class="del">-${currentDiff.deletions || 0}</span>`;
+    statsEl.innerHTML = currentDiff.imageDiff
+      ? ''
+      : `<span class="add">+${currentDiff.additions || 0}</span><span class="del">-${currentDiff.deletions || 0}</span>`;
     bodyEl.innerHTML = renderDiffBody(currentDiff, diffMode);
+    if (bindImageDiff) bindImageDiff(bodyEl);
     bodyEl.scrollTop = 0;
     if (window.SideGitHunkDiff) window.SideGitHunkDiff.decorate(currentDiff, diffMode, sendRequest);
   }
@@ -199,6 +210,19 @@
     saveSettings({ diffMode });
     applyModeButtons();
     renderDiff();
+  });
+
+  $('btnIgnoreWs').addEventListener('click', () => {
+    ignoreWhitespace = !ignoreWhitespace;
+    saveSettings({ ignoreWhitespace });
+    applyModeButtons();
+    sendRequest({ action: 'ignore-ws', value: ignoreWhitespace });
+  });
+
+  $('btnRestoreFile').addEventListener('click', () => {
+    const ctx = currentDiff && currentDiff.context;
+    if (!ctx || ctx.kind !== 'commit' || !ctx.hash || !ctx.path) return;
+    sendRequest({ action: 'restore-file', hash: ctx.hash, path: ctx.path, label: ctx.label || ctx.hash.slice(0, 7) });
   });
 
   $('btnFlipDiff').addEventListener('click', () => {
@@ -256,9 +280,13 @@
 
   window.addEventListener('storage', (e) => {
     if (e.key === 'sidegit.settings.v1') {
-      const m = loadSettings().diffMode === 'split' ? 'split' : 'unified';
-      if (m !== diffMode) {
-        diffMode = m;
+      const s = loadSettings();
+      const m = s.diffMode === 'split' ? 'split' : 'unified';
+      const ws = Boolean(s.ignoreWhitespace);
+      let changed = false;
+      if (m !== diffMode) { diffMode = m; changed = true; }
+      if (ws !== ignoreWhitespace) { ignoreWhitespace = ws; changed = true; }
+      if (changed) {
         applyModeButtons();
         renderDiff();
       }

@@ -110,6 +110,29 @@
       ? SG.selectedFilesInGroup?.(group) || []
       : [];
     const items = [];
+    const conflicted = !staged && f.workStatus === '!';
+    if (conflicted) {
+      const isRebase = state.status?.operation === 'rebase';
+      items.push(
+        {
+          label: isRebase ? 'リベース先を採用 (--ours)' : '自分の変更を採用 (--ours)',
+          action: () => mutate(
+            () => invoke('ctx_resolve_conflict', { repoPath: state.currentRepo, filePath: path, side: 'ours' }),
+            `${f.name || path} を --ours で解決しました`,
+            '競合を解決できませんでした'
+          ),
+        },
+        {
+          label: isRebase ? '適用中の変更を採用 (--theirs)' : '相手の変更を採用 (--theirs)',
+          action: () => mutate(
+            () => invoke('ctx_resolve_conflict', { repoPath: state.currentRepo, filePath: path, side: 'theirs' }),
+            `${f.name || path} を --theirs で解決しました`,
+            '競合を解決できませんでした'
+          ),
+        },
+        { separator: true }
+      );
+    }
     if (bulkSelected.length > 1) {
       items.push({
         label: staged ? `選択した ${bulkSelected.length} 件をステージ解除` : `選択した ${bulkSelected.length} 件をステージ`,
@@ -160,8 +183,18 @@
 
   function commitFileMenuItems(row) {
     const path = row._commitFile.path;
-    return [
+    const commit = row._commit;
+    const items = [
       { label: 'Diff を開く', action: () => row._actions.open() },
+    ];
+    if (commit && commit.hash && typeof SG.restoreFileAt === 'function') {
+      items.push({
+        label: 'このコミット時点のファイルを復元',
+        danger: true,
+        action: () => SG.restoreFileAt(commit.hash, path, commit.shortHash),
+      });
+    }
+    items.push(
       { separator: true },
       {
         label: 'エクスプローラーで表示',
@@ -170,7 +203,8 @@
       { separator: true },
       { label: '相対パスをコピー', action: async () => { await copyText(path); showToast('相対パスをコピーしました', 'success'); } },
       { label: '絶対パスをコピー', action: async () => { await copyText(joinAbs(path)); showToast('絶対パスをコピーしました', 'success'); } },
-    ];
+    );
+    return items;
   }
 
   // -------------------------------------------------------------------------
@@ -262,6 +296,49 @@
     );
   }
 
+  async function pushTag(name) {
+    const repo = state.currentRepo;
+    const version = state.repoVersion;
+    try {
+      await window.SideGitTransfers.run(invoke, 'push', repo, 'ctx_push_tag', { name });
+      if (version !== state.repoVersion) return;
+      await refreshAll(true);
+      if (version === state.repoVersion) showToast(`タグ ${name} を Push しました`, 'success');
+    } catch (err) {
+      if (window.SideGitTransfers.cancelled(err)) {
+        showToast(`タグ ${name} の Push をキャンセルしました`);
+      } else {
+        showError(err, 'タグを Push できませんでした');
+      }
+    }
+  }
+
+  async function deleteTag(name) {
+    const ok = await askChoice({
+      title: 'ローカルタグを削除',
+      message: `ローカルのタグ「${name}」を削除しますか?`,
+      buttons: [
+        { label: 'キャンセル', value: null, autofocus: true },
+        { label: '削除', value: true, kind: 'danger' },
+      ],
+    });
+    if (!ok) return;
+    await mutate(() => invoke('ctx_delete_tag', { repoPath: state.currentRepo, name }), `タグ ${name} を削除しました`, 'タグを削除できませんでした');
+  }
+
+  async function deleteRemoteTag(name) {
+    const ok = await askChoice({
+      title: 'リモートタグを削除',
+      message: `リモートのタグ「${name}」を削除します (git push --delete refs/tags/${name})。\n他のメンバーにも影響します。続けますか?`,
+      buttons: [
+        { label: 'キャンセル', value: null, autofocus: true },
+        { label: 'リモートから削除', value: true, kind: 'danger' },
+      ],
+    });
+    if (!ok) return;
+    await mutate(() => invoke('ctx_delete_remote_tag', { repoPath: state.currentRepo, name }), `リモートタグ ${name} を削除しました`, 'リモートタグを削除できませんでした');
+  }
+
   function commitMenuItems(c) {
     const isHead = (c.refs || []).some((r) => r.kind === 'head');
     const items = [];
@@ -280,6 +357,18 @@
       { label: 'このコミットをチェックアウト', action: () => checkoutDetached(c) },
       { label: 'ここからブランチを作成...', action: () => branchHere(c) },
       { label: 'タグを作成...', action: () => tagHere(c) },
+    );
+    const tags = (c.refs || []).filter((r) => r.kind === 'tag');
+    if (tags.length > 0) {
+      for (const t of tags) {
+        items.push(
+          { label: `タグ "${t.label}" を Push`, action: () => pushTag(t.label) },
+          { label: `タグ "${t.label}" を削除...`, danger: true, action: () => deleteTag(t.label) },
+          { label: `リモートタグ "${t.label}" を削除...`, danger: true, action: () => deleteRemoteTag(t.label) },
+        );
+      }
+    }
+    items.push(
       { separator: true },
       { label: 'Cherry-pick (現在のブランチへ)', action: () => pickOrRevert(c, 'ctx_cherry_pick', 'cherry-pick', 'Cherry-pick') },
       { label: 'Revert', action: () => pickOrRevert(c, 'ctx_revert_commit', 'revert', 'Revert') },

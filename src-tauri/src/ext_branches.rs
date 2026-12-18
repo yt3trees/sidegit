@@ -122,8 +122,14 @@ pub async fn ext_list_branches(repo_path: String) -> Result<Vec<BranchInfo>, Str
 }
 
 /// 上流が無いブランチは `push -u <remote> <branch>` で Push する。
+/// `force_with_lease` が true の場合は `--force-with-lease` を付ける。
 #[tauri::command]
-pub async fn ext_push_branch(repo_path: String, progress: Progress) -> Result<String, String> {
+pub async fn ext_push_branch(
+    repo_path: String,
+    progress: Progress,
+    force_with_lease: Option<bool>,
+) -> Result<String, String> {
+    let force = force_with_lease.unwrap_or(false);
     let branch = current_branch(&repo_path)
         .await
         .ok_or_else(|| "HEAD が分離状態のため Push できません。ブランチに切り替えてください".to_string())?;
@@ -131,7 +137,8 @@ pub async fn ext_push_branch(repo_path: String, progress: Progress) -> Result<St
         .await
         .is_ok();
     if has_upstream {
-        return run_push(&repo_path, &[], progress).await;
+        let extra: &[&str] = if force { &["--force-with-lease"] } else { &[] };
+        return run_push(&repo_path, extra, progress).await;
     }
     let remotes = run_git(&repo_path, &["remote"]).await.unwrap_or_default();
     let names: Vec<&str> = remotes.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
@@ -142,7 +149,11 @@ pub async fn ext_push_branch(repo_path: String, progress: Progress) -> Result<St
             .first()
             .ok_or_else(|| "リモートが設定されていません".to_string())?
     };
-    run_push(&repo_path, &["-u", remote, &branch], progress).await
+    if force {
+        run_push(&repo_path, &["--force-with-lease", "-u", remote, &branch], progress).await
+    } else {
+        run_push(&repo_path, &["-u", remote, &branch], progress).await
+    }
 }
 
 /// ブランチ削除。-d で未マージ拒否された場合は "UNMERGED:" で始まるエラーを返す。
