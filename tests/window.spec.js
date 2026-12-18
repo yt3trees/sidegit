@@ -13,6 +13,30 @@ for (const [scenario, reason] of [['listen-error', '通知登録失敗'], ['late
   });
 }
 
+test('起動時に通常幅のまま未確定状態が返っても確定後にタブを復元できる', async ({ page, app }) => {
+  await page.evaluate(() => sessionStorage.setItem('dockStartup', 'unresolved-wide'));
+  await page.setViewportSize({ width: 368, height: 760 });
+  await page.reload();
+  await expect(page.locator('#dockHandle')).toBeVisible();
+  await expect(page.locator('.app')).toBeHidden();
+  await page.locator('#dockHandle').click();
+  await expect(page.locator('body')).not.toHaveClass(/is-docked/);
+  expect((await app.calls('set_window_docked')).map(c => c.docked)).toEqual([false]);
+});
+
+test('起動完了後にウィンドウがタブ幅へ縮んだ場合もタブ表示へ追従する', async ({ page, app }) => {
+  await page.evaluate(() => sessionStorage.setItem('dockStartup', 'resize-late'));
+  await page.setViewportSize({ width: 368, height: 760 });
+  await page.reload();
+  await expect(page.locator('.app')).toBeVisible();
+  await page.setViewportSize({ width: 46, height: 168 });
+  await expect(page.locator('#dockHandle')).toBeVisible();
+  await expect(page.locator('.app')).toBeHidden();
+  await page.locator('#dockHandle').click();
+  await expect(page.locator('body')).not.toHaveClass(/is-docked/);
+  expect((await app.calls('set_window_docked')).map(c => c.docked)).toEqual([false]);
+});
+
 // OS 側のウィンドウ位置は検証できないので、表示と Tauri への要求が一致するかを見る。
 test('最前面固定を解除して再起動すると設定を復元し、再度固定できる', async ({ page, app }) => {
   const pin = page.locator('#btnPin');

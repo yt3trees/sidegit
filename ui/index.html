@@ -1945,6 +1945,8 @@ async function handleDiffRequest(req) {
 // ---------------------------------------------------------------------------
 // Dock
 // ---------------------------------------------------------------------------
+let dockTransitioning = false;
+
 async function setDocked(docked) {
   if (state.isDocked === docked) return;
   if (docked && state.isExpanded) await setExpanded(false);
@@ -1959,6 +1961,7 @@ async function setDocked(docked) {
   document.body.classList.toggle('is-docked', docked);
   if (docked) playDockIntro();
   if (isTauri) {
+    dockTransitioning = true;
     try {
       const pref = dockSidePref();
       const edge = await invoke('set_window_docked', { docked, edge: pref === 'auto' ? null : pref });
@@ -1967,6 +1970,8 @@ async function setDocked(docked) {
     } catch (e) {
       if (opening) finishUndockAnim();
       showError(e);
+    } finally {
+      dockTransitioning = false;
     }
   }
 }
@@ -2016,35 +2021,54 @@ function playDockIntro() {
   handle.classList.add('intro');
 }
 
+let dockSyncPending = false;
+
+function applyRestoredDock(edge) {
+  if (state.isDocked || dockTransitioning) return;
+  state.isDocked = true;
+  document.body.classList.add('is-docked');
+  document.body.classList.toggle('dock-left', edge === 'left');
+  playDockIntro();
+  invoke('ui_ready').catch(() => {});
+}
+
+async function syncDockStateIfNarrow() {
+  if (!isTauri || state.isDocked || dockTransitioning || dockSyncPending || window.innerWidth > 64) return;
+  dockSyncPending = true;
+  try {
+    const info = await invoke('get_dock_state');
+    if (info?.docked) applyRestoredDock(info.edge);
+  } catch (err) {
+    console.warn('ドック状態の再確認に失敗しました', err);
+  } finally {
+    dockSyncPending = false;
+  }
+}
+
 // 起動時: 前回ドックしたまま終了していればタブ表示で復元する
 async function restoreDockState() {
   if (!isTauri) return;
-  const applyRestored = (edge) => {
-    if (state.isDocked) return;
-    state.isDocked = true;
-    document.body.classList.add('is-docked');
-    document.body.classList.toggle('dock-left', edge === 'left');
-    playDockIntro();
-  };
+  window.addEventListener('resize', syncDockStateIfNarrow);
   try {
     // Rust 側のドック復元がページ読み込みより後になることがあるため、先に通知を待ち受けてから状態を問い合わせる
-    await listen('dock-restored', (e) => applyRestored(e.payload));
+    await listen('dock-restored', (e) => applyRestoredDock(e.payload));
   } catch (err) {
     console.warn('ドック復元通知の登録に失敗しました', err);
   }
-  // 起動直後は通知を取り逃したり、タブへ縮小する前の状態が返ることがある。
-  // 幅だけで収納を決めず、ネイティブ側に再確認する。
-  for (const delay of [0, 80, 250, 500]) {
+  // 起動直後は通知を取り逃したり、setup のドック復元が終わる前の状態が返ることがある。
+  // ネイティブ側で起動時の状態が確定するまで再確認する。
+  for (const delay of [0, 50, 100, 150, 250, 400, 600]) {
     if (state.isDocked) break;
     if (delay) await new Promise(resolve => setTimeout(resolve, delay));
     if (state.isDocked) break;
     try {
       const info = await invoke('get_dock_state');
       if (info?.docked) {
-        applyRestored(info.edge);
+        applyRestoredDock(info.edge);
         break;
       }
-      if (info && window.innerWidth > 64) break;
+      if (info && info.resolved === true) break;
+      if (info && info.resolved === undefined && window.innerWidth > 64) break;
     } catch (err) {
       console.warn('ドック状態の取得に失敗しました', err);
     }

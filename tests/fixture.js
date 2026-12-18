@@ -37,7 +37,9 @@ const test = base.extend({
       // ウィンドウ間通知も本番と同じ登録先へ届ける。UI の関数は直接呼び出さない。
       const event = {
         async listen(name, callback) {
-          if (name === 'dock-restored' && dockStartup === 'listen-error') throw new Error(name);
+          if (name === 'dock-restored' && (dockStartup === 'listen-error' || dockStartup === 'unresolved-wide' || dockStartup === 'resize-late')) {
+            throw new Error(name);
+          }
           if (!listeners.has(name)) listeners.set(name, new Set());
           const handlers = listeners.get(name);
           handlers.add(callback);
@@ -144,7 +146,14 @@ const test = base.extend({
           case 'pick_repo_folder': return git.folder || null;
           case 'get_dock_state':
             if (dockStartup === 'late' && ++dockQueries === 1) return { docked: false };
-            return { docked: !!dockStartup, edge: 'right' };
+            if (dockStartup === 'unresolved-wide') {
+              if (++dockQueries === 1) return { docked: false, edge: 'right', resolved: false };
+              return { docked: true, edge: 'right', resolved: true };
+            }
+            if (dockStartup === 'resize-late') {
+              return { docked: window.innerWidth <= 64, edge: 'right', resolved: true };
+            }
+            return { docked: !!dockStartup, edge: 'right', resolved: true };
           case 'set_window_docked': return args.edge || 'right';
           case 'toggle_diff_window': diffOpen = !diffOpen; return diffOpen;
           case 'show_diff_window':

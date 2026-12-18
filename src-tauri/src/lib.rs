@@ -17,7 +17,7 @@ mod ext_logview;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
@@ -564,6 +564,9 @@ fn capture_and_schedule_window_state(window: &tauri::Window) {
         return;
     }
     let dock_state = window.state::<DockState>();
+    if !dock_state.startup_resolved.load(Ordering::SeqCst) {
+        return;
+    }
     if let Ok(d) = dock_state.is_docked.lock() {
         if *d {
             return;
@@ -616,6 +619,7 @@ struct DockState {
     saved_bounds: Mutex<Option<(f64, f64, f64, f64)>>, // (x, y, w, h)
     dock_edge: Mutex<String>,                         // "right" | "left"
     is_docked: Mutex<bool>,
+    startup_resolved: AtomicBool,
     suppress_snap_until: Mutex<Instant>,
 }
 
@@ -1050,6 +1054,7 @@ fn set_window_docked(
 struct DockInfo {
     docked: bool,
     edge: String,
+    resolved: bool,
 }
 
 /// 起動時に UI がドック状態を同期するための取得用コマンド
@@ -1062,12 +1067,16 @@ fn get_dock_state(state: State<'_, DockState>) -> DockInfo {
             .lock()
             .map(|e| e.clone())
             .unwrap_or_else(|_| "right".to_string()),
+        resolved: state.startup_resolved.load(Ordering::SeqCst),
     }
 }
 
 /// UI の準備ができたらウィンドウを表示する (ドック状態での起動時のちらつき防止)
 #[tauri::command]
-fn ui_ready(window: WebviewWindow) {
+fn ui_ready(window: WebviewWindow, state: State<'_, DockState>) {
+    if !state.startup_resolved.load(Ordering::SeqCst) {
+        return;
+    }
     if !window.is_visible().unwrap_or(true) {
         let _ = window.show();
     }
@@ -1405,6 +1414,7 @@ pub fn run() {
             saved_bounds: Mutex::new(None),
             dock_edge: Mutex::new("right".to_string()),
             is_docked: Mutex::new(false),
+            startup_resolved: AtomicBool::new(false),
             suppress_snap_until: Mutex::new(Instant::now()),
         })
         .manage(WindowPersistState {
@@ -1469,6 +1479,9 @@ pub fn run() {
                     .is_ok(),
                     None => false,
                 };
+                app.state::<DockState>()
+                    .startup_resolved
+                    .store(true, Ordering::SeqCst);
                 if docked_ok {
                     // ウィンドウはこの setup より先に作られて読み込みを始めているため、UI が先に
                     // get_dock_state を呼ぶと「ドックしていない」と判定してしまう。ドック後に通知して追従させる
@@ -1478,7 +1491,7 @@ pub fn run() {
                         .lock()
                         .map(|e| e.clone())
                         .unwrap_or_else(|_| "right".to_string());
-                    let _ = main_win.emit("dock-restored", edge);
+                    let _ = app.emit_to("main", "dock-restored", edge);
                     // UI がドック表示に切り替わってから ui_ready で表示する。万一 JS が失敗しても出す
                     let fallback = main_win.clone();
                     tauri::async_runtime::spawn(async move {
@@ -1491,6 +1504,9 @@ pub fn run() {
                     let _ = main_win.show();
                 }
             }
+            app.state::<DockState>()
+                .startup_resolved
+                .store(true, Ordering::SeqCst);
 
             let show_item = MenuItem::with_id(app, "toggle", "表示 / 非表示", true, None::<&str>)?;
             let autostart_checked = platform_get_autostart().unwrap_or(false);
