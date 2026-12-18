@@ -106,11 +106,21 @@
     const group = row.dataset.group;
     const staged = group === 's';
     const path = f.path;
+    const bulkSelected = state.selectedChangeKeys?.has(row.dataset.key) && state.selectedChangeKeys.size > 1
+      ? SG.selectedFilesInGroup?.(group) || []
+      : [];
     const items = [];
-    items.push({
-      label: staged ? 'ステージ解除' : 'ステージ',
-      action: () => row._actions.toggleStage(),
-    });
+    if (bulkSelected.length > 1) {
+      items.push({
+        label: staged ? `選択した ${bulkSelected.length} 件をステージ解除` : `選択した ${bulkSelected.length} 件をステージ`,
+        action: () => (staged ? SG.unstageFiles(bulkSelected) : SG.stageFiles(bulkSelected)),
+      });
+    } else {
+      items.push({
+        label: staged ? 'ステージ解除' : 'ステージ',
+        action: () => row._actions.toggleStage(),
+      });
+    }
     if (!staged && row._actions.discard) {
       items.push({ label: f.workStatus === 'U' ? 'ファイルを削除 (変更を破棄)' : '変更を破棄', danger: true, action: () => row._actions.discard() });
     }

@@ -418,6 +418,8 @@ const state = {
   commitFilesCache: new Map(), // hash -> CommitFile[]
   commitDetailCache: new Map(), // hash -> CommitDetail
   selectedDiffKey: null,
+  selectedChangeKeys: new Set(),
+  changeAnchorKey: null,
   currentDiff: null,
   isExpanded: false,
   isDocked: false,
@@ -529,12 +531,22 @@ async function demoInvoke(cmd, args = {}) {
       if (c && c.workStatus !== '.') { c.indexStatus = c.workStatus === 'U' ? 'A' : c.workStatus; c.workStatus = '.'; }
       return null;
     }
+    case 'stage_files': {
+      const paths = new Set(args.filePaths || []);
+      s.changes.forEach((c) => { if (paths.has(c.path) && c.workStatus !== '.') { c.indexStatus = c.workStatus === 'U' ? 'A' : c.workStatus; c.workStatus = '.'; } });
+      return null;
+    }
     case 'unstage_file': {
       const c = find(args.filePath);
       if (c && c.indexStatus !== '.') {
         if (c.workStatus === '.') c.workStatus = c.indexStatus === 'A' ? 'U' : c.indexStatus;
         c.indexStatus = '.';
       }
+      return null;
+    }
+    case 'unstage_files': {
+      const paths = new Set(args.filePaths || []);
+      s.changes.forEach((c) => { if (paths.has(c.path) && c.indexStatus !== '.') { if (c.workStatus === '.') c.workStatus = c.indexStatus === 'A' ? 'U' : c.indexStatus; c.indexStatus = '.'; } });
       return null;
     }
     case 'stage_all':
@@ -889,6 +901,8 @@ async function selectRepo(path) {
   state.commitFilesCache = new Map();
   state.commitDetailCache = new Map();
   state.selectedDiffKey = null;
+  state.selectedChangeKeys.clear();
+  state.changeAnchorKey = null;
   state.currentDiff = null;
   state.amendMode = false;
   state.logLimit = LOG_PAGE;
@@ -1127,23 +1141,136 @@ function fileBadge(name) {
   return '<span class="file-ext ext-other" aria-hidden="true">·</span>';
 }
 
+function groupOfChangeKey(key) {
+  if (!key || !key.startsWith('work:')) return null;
+  const g = key.slice(5, 6);
+  return g === 's' || g === 'u' ? g : null;
+}
+
+function selectedChangeGroup() {
+  for (const key of state.selectedChangeKeys) {
+    return groupOfChangeKey(key);
+  }
+  return null;
+}
+
+function selectedFilesInGroup(group) {
+  const items = group === 's' ? stagedChanges() : unstagedChanges();
+  return items.filter((f) => state.selectedChangeKeys.has(`work:${group}:${f.path}`));
+}
+
+function pruneChangeSelection() {
+  const valid = new Set();
+  stagedChanges().forEach((f) => valid.add(`work:s:${f.path}`));
+  unstagedChanges().forEach((f) => valid.add(`work:u:${f.path}`));
+  for (const key of Array.from(state.selectedChangeKeys)) {
+    if (!valid.has(key)) state.selectedChangeKeys.delete(key);
+  }
+  if (state.changeAnchorKey && !valid.has(state.changeAnchorKey)) {
+    state.changeAnchorKey = null;
+  }
+}
+
+function syncChangeSelectionUI() {
+  const list = $('changesList');
+  if (!list) return;
+  const selGroup = selectedChangeGroup();
+  const selCount = state.selectedChangeKeys.size;
+  list.querySelectorAll('.file-row').forEach((row) => {
+    const key = row.dataset.key;
+    const group = row.dataset.group;
+    const isSel = state.selectedChangeKeys.has(key);
+    row.classList.toggle('selected', isSel);
+    row.setAttribute('aria-selected', String(isSel));
+    const btn = row.querySelector('.stage-btn');
+    if (btn) {
+      const staged = group === 's';
+      const bulk = isSel && selCount > 1;
+      const label = bulk
+        ? (staged ? `選択した ${selCount} 件をステージ解除` : `選択した ${selCount} 件をステージ`)
+        : (staged ? '変更をステージ解除' : '変更をステージ');
+      btn.title = label;
+      btn.setAttribute('aria-label', label);
+    }
+  });
+  list.querySelectorAll('.change-group').forEach((wrap) => {
+    const group = wrap.dataset.group;
+    const count = selGroup === group ? selCount : 0;
+    const badge = wrap.querySelector('.selection-badge');
+    if (badge) {
+      badge.hidden = count === 0;
+      badge.textContent = count > 0 ? `${count}件選択` : '';
+    }
+    const action = wrap.querySelector('.group-action');
+    if (action) {
+      const staged = group === 's';
+      action.classList.toggle('has-selection', count > 0);
+      const label = count > 0
+        ? (staged ? `選択した ${count} 件をステージ解除` : `選択した ${count} 件をステージ`)
+        : (staged ? 'すべての変更をステージ解除' : 'すべての変更をステージ');
+      action.title = label;
+      action.setAttribute('aria-label', label);
+    }
+  });
+}
+
+function clearChangeSelection(sync = true) {
+  if (state.selectedChangeKeys.size === 0 && !state.changeAnchorKey) return;
+  state.selectedChangeKeys.clear();
+  state.changeAnchorKey = null;
+  if (sync) syncChangeSelectionUI();
+}
+
+function selectChangeRange(group, targetKey, additive = false) {
+  const items = group === 's' ? stagedChanges() : unstagedChanges();
+  const keys = items.map((f) => `work:${group}:${f.path}`);
+  const targetIdx = keys.indexOf(targetKey);
+  if (targetIdx < 0) return;
+  const anchorInGroup = state.changeAnchorKey && groupOfChangeKey(state.changeAnchorKey) === group
+    ? keys.indexOf(state.changeAnchorKey)
+    : -1;
+  if (anchorInGroup < 0) {
+    state.changeAnchorKey = targetKey;
+    if (!additive || selectedChangeGroup() !== group) state.selectedChangeKeys.clear();
+    state.selectedChangeKeys.add(targetKey);
+  } else {
+    if (!additive || selectedChangeGroup() !== group) state.selectedChangeKeys.clear();
+    const start = Math.min(anchorInGroup, targetIdx);
+    const end = Math.max(anchorInGroup, targetIdx);
+    for (let i = start; i <= end; i++) state.selectedChangeKeys.add(keys[i]);
+  }
+  syncChangeSelectionUI();
+}
+
+function toggleChangeSelection(group, targetKey) {
+  if (selectedChangeGroup() && selectedChangeGroup() !== group) {
+    state.selectedChangeKeys.clear();
+  }
+  if (state.selectedChangeKeys.has(targetKey)) state.selectedChangeKeys.delete(targetKey);
+  else state.selectedChangeKeys.add(targetKey);
+  state.changeAnchorKey = targetKey;
+  syncChangeSelectionUI();
+}
+
 function buildFileRow(f, group) {
   const key = `work:${group}:${f.path}`;
   const code = group === 's' ? f.indexStatus : f.workStatus;
   const staged = group === 's';
   const conflicted = !staged && f.workStatus === '!';
+  const isSelected = state.selectedChangeKeys.has(key);
   const row = document.createElement('div');
-  row.className = `file-row nav-row${staged ? ' staged' : ''}${state.selectedDiffKey === key ? ' active' : ''}`;
+  row.className = `file-row nav-row${staged ? ' staged' : ''}${state.selectedDiffKey === key ? ' active' : ''}${isSelected ? ' selected' : ''}`;
   row.tabIndex = 0;
   row.dataset.key = key;
   row.dataset.path = f.path;
   row.dataset.group = group;
   row._file = f;
   row.setAttribute('role', 'button');
+  row.setAttribute('aria-selected', String(isSelected));
   row.setAttribute('aria-label', `${f.path} (${statusTitle(code)}${staged ? '、ステージ済み' : ''})`);
   row.title = conflicted
     ? `${f.path}\n競合しています。ファイルを編集して解消したら「＋」でステージ (解消済みにする) してください`
-    : `${f.path}\nクリック: Diff を表示 / Space: ${staged ? 'ステージ解除' : 'ステージ'}${staged ? '' : ' / Delete: 変更を破棄'}`;
+    : `${f.path}\nクリック: Diff を表示 / Shift+クリック: 範囲選択 / Ctrl+クリック: 複数選択 / Space: ${staged ? 'ステージ解除' : 'ステージ'}${staged ? '' : ' / Delete: 変更を破棄'}`;
   row.innerHTML = `
     ${fileBadge(f.name)}
     <span class="file-name">${escapeHtml(f.name)}</span>
@@ -1163,7 +1290,13 @@ function buildFileRow(f, group) {
 
   row._actions = {
     open: () => openWorkingDiff(f, group),
-    toggleStage: () => (staged ? unstageFile(f) : stageFile(f)),
+    toggleStage: () => {
+      if (state.selectedChangeKeys.has(key) && state.selectedChangeKeys.size > 1) {
+        const files = selectedFilesInGroup(group);
+        return staged ? unstageFiles(files) : stageFiles(files);
+      }
+      return staged ? unstageFile(f) : stageFile(f);
+    },
     discard: staged || conflicted ? null : () => discardFile(f),
   };
 
@@ -1178,15 +1311,36 @@ function buildFileRow(f, group) {
       row._actions.discard();
     });
   }
-  row.addEventListener('click', () => row._actions.open());
+  row.addEventListener('click', (e) => {
+    if (e.shiftKey) {
+      e.preventDefault();
+      window.getSelection?.()?.removeAllRanges();
+      selectChangeRange(group, key, e.ctrlKey || e.metaKey);
+      return;
+    }
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      window.getSelection?.()?.removeAllRanges();
+      toggleChangeSelection(group, key);
+      return;
+    }
+    if (state.selectedChangeKeys.size > 0) {
+      state.selectedChangeKeys.clear();
+      syncChangeSelectionUI();
+    }
+    state.changeAnchorKey = key;
+    row._actions.open();
+  });
   return row;
 }
 
 function buildGroup(id, title, items, toolIcon, toolTitle, toolFn) {
   const settings = loadSettings();
   const collapsed = Boolean(settings.collapsed[id]);
+  const group = id === 'staged' ? 's' : 'u';
   const wrap = document.createElement('div');
   wrap.className = `change-group${collapsed ? ' collapsed' : ''}`;
+  wrap.dataset.group = group;
 
   const header = document.createElement('div');
   header.className = 'group-header';
@@ -1197,6 +1351,7 @@ function buildGroup(id, title, items, toolIcon, toolTitle, toolFn) {
     <svg class="codicon group-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>
     <span class="group-title">${title}</span>
     <span class="group-spacer"></span>
+    <span class="selection-badge" hidden></span>
     <button type="button" class="group-action" title="${toolTitle}" aria-label="${toolTitle}">${toolIcon}</button>
     <span class="count-badge">${items.length}</span>
   `;
@@ -1215,14 +1370,20 @@ function buildGroup(id, title, items, toolIcon, toolTitle, toolFn) {
   });
   header.querySelector('.group-action').addEventListener('click', (e) => {
     e.stopPropagation();
-    toolFn();
+    const selected = selectedFilesInGroup(group);
+    if (selected.length > 0) {
+      if (group === 's') unstageFiles(selected);
+      else stageFiles(selected);
+    } else {
+      toolFn();
+    }
   });
   wrap.appendChild(header);
 
   const list = document.createElement('div');
   list.className = 'group-list';
   if (!collapsed) {
-    items.forEach((f) => list.appendChild(buildFileRow(f, id === 'staged' ? 's' : 'u')));
+    items.forEach((f) => list.appendChild(buildFileRow(f, group)));
   }
   wrap.appendChild(list);
   return wrap;
@@ -1247,6 +1408,7 @@ function renderChanges() {
     return;
   }
 
+  pruneChangeSelection();
   const staged = stagedChanges();
   const unstaged = unstagedChanges();
   const iconMinus = '<svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3.5 8h9"/></svg>';
@@ -1267,6 +1429,7 @@ function renderChanges() {
     list.appendChild(g);
   }
 
+  syncChangeSelectionUI();
   list.scrollTop = scroll;
   if (focusedKey) {
     const el = list.querySelector(`[data-key="${CSS.escape(focusedKey)}"]`);
@@ -1414,12 +1577,33 @@ async function handleCommit() {
 // --- Stage / unstage / discard ---------------------------------------------
 const stageFile = f => changeStage(f, 'stage_file');
 const unstageFile = f => changeStage(f, 'unstage_file');
+const stageFiles = files => changeStageMany(files, 'stage_file', 'stage_files');
+const unstageFiles = files => changeStageMany(files, 'unstage_file', 'unstage_files');
 
 async function changeStage(f, command) {
   const version = state.repoVersion;
   try {
     await invoke(command, { repoPath: state.currentRepo, filePath: f.path });
     if (version !== state.repoVersion) return false;
+    await refreshAll(true);
+    return version === state.repoVersion;
+  } catch (err) {
+    if (version === state.repoVersion) showError(err);
+    return false;
+  }
+}
+
+async function changeStageMany(files, singleCmd, batchCmd) {
+  if (!files || files.length === 0) return false;
+  const version = state.repoVersion;
+  try {
+    if (files.length === 1) {
+      await invoke(singleCmd, { repoPath: state.currentRepo, filePath: files[0].path });
+    } else {
+      await invoke(batchCmd, { repoPath: state.currentRepo, filePaths: files.map((f) => f.path) });
+    }
+    if (version !== state.repoVersion) return false;
+    clearChangeSelection(false);
     await refreshAll(true);
     return version === state.repoVersion;
   } catch (err) {
@@ -2654,10 +2838,28 @@ function handleListKeydown(e) {
 
   if (e.key === 'ArrowDown' && !e.altKey) {
     e.preventDefault();
-    if (rows[idx + 1]) rows[idx + 1].focus();
+    const next = rows[idx + 1];
+    if (next) {
+      if (e.shiftKey && row.classList.contains('file-row') && next.dataset.group === row.dataset.group) {
+        if (!state.changeAnchorKey || groupOfChangeKey(state.changeAnchorKey) !== row.dataset.group) {
+          state.changeAnchorKey = row.dataset.key;
+        }
+        selectChangeRange(row.dataset.group, next.dataset.key, false);
+      }
+      next.focus();
+    }
   } else if (e.key === 'ArrowUp' && !e.altKey) {
     e.preventDefault();
-    if (rows[idx - 1]) rows[idx - 1].focus();
+    const prev = rows[idx - 1];
+    if (prev) {
+      if (e.shiftKey && row.classList.contains('file-row') && prev.dataset.group === row.dataset.group) {
+        if (!state.changeAnchorKey || groupOfChangeKey(state.changeAnchorKey) !== row.dataset.group) {
+          state.changeAnchorKey = row.dataset.key;
+        }
+        selectChangeRange(row.dataset.group, prev.dataset.key, false);
+      }
+      prev.focus();
+    }
   } else if (e.key === 'Home') {
     e.preventDefault();
     rows[0].focus();
@@ -2924,6 +3126,7 @@ function bindEvents() {
       else if (state.repoMenuOpen) { closeRepoPopover(); $('btnRepoPicker').focus(); }
       else if (state.branchMenuOpen) { closeBranchPopover(); $('btnBranchPicker').focus(); }
       else if ($('toast').classList.contains('show') && $('toast').classList.contains('error')) hideToast();
+      else if (state.selectedChangeKeys.size > 0) clearChangeSelection();
       else if (state.isExpanded) setExpanded(false);
       else if (!$('worktrees').hidden) $('wtClose').click();
       else if (!state.isDocked && !(e.target && /^(INPUT|TEXTAREA)$/.test(e.target.tagName))) setDocked(true);
@@ -3025,7 +3228,7 @@ window.SideGit = Object.assign(window.SideGit || {}, {
   refreshAll, renderAll, selectRepo, enterAmendMode, toggleCommitFiles,
   handleCheckoutBranch, handleCreateBranch, closeBranchPopover, renderGraph, showDiff,
   markSelection, beginDiffRequest, hasRepo, updateCommitState, undoLastCommit, openWorkingDiff, setExpanded,
-  openLogWindow,
+  openLogWindow, selectedFilesInGroup, stageFiles, unstageFiles, clearChangeSelection,
 });
 
 init();

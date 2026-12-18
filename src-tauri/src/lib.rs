@@ -634,8 +634,18 @@ async fn stage_file(repo_path: String, file_path: String) -> Result<(), String> 
 }
 
 #[tauri::command]
+async fn stage_files(repo_path: String, file_paths: Vec<String>) -> Result<(), String> {
+    git::stage_files(&repo_path, &file_paths).await
+}
+
+#[tauri::command]
 async fn unstage_file(repo_path: String, file_path: String) -> Result<(), String> {
     git::unstage_file(&repo_path, &file_path).await
+}
+
+#[tauri::command]
+async fn unstage_files(repo_path: String, file_paths: Vec<String>) -> Result<(), String> {
+    git::unstage_files(&repo_path, &file_paths).await
 }
 
 #[tauri::command]
@@ -1691,7 +1701,9 @@ pub fn run() {
             get_repo_status,
             ext_search::search_commits,
             stage_file,
+            stage_files,
             unstage_file,
+            unstage_files,
             stage_all,
             unstage_all,
             discard_file,

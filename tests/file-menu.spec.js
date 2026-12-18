@@ -56,3 +56,27 @@ test('リポジトリ移動で元ファイルの右クリックメニューを�
   await expect(page.locator('.ctx-menu')).toHaveCount(0);
   await expect(page.locator('.file-name')).toHaveText('beta.txt');
 });
+
+test('複数選択中の行を右クリックすると選択件数の一括ステージが表示され実行できる', async ({ page, app }) => {
+  await page.evaluate(() => {
+    git.statuses['/alpha'].changes = ['a.txt', 'b.txt', 'c.txt', 'd.txt'].map(name => ({
+      path: name, name, dir: '', indexStatus: '.', workStatus: 'M',
+    }));
+  });
+  await page.locator('#btnRefresh').click();
+  const rows = page.locator('.file-row[data-group="u"]');
+  await rows.nth(0).click({ modifiers: ['Shift'] });
+  await rows.nth(2).click({ modifiers: ['Shift'] });
+
+  await rows.nth(3).click({ button: 'right' });
+  await expect(item(page, 'ステージ')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await rows.nth(1).click({ button: 'right' });
+  await expect(item(page, '選択した 3 件をステージ')).toBeVisible();
+  await item(page, '選択した 3 件をステージ').click();
+  await expect(page.locator('.file-row[data-group="s"]')).toHaveCount(3);
+  expect(await app.calls('stage_files')).toEqual([
+    { cmd: 'stage_files', repoPath: '/alpha', filePaths: ['a.txt', 'b.txt', 'c.txt'] },
+  ]);
+});

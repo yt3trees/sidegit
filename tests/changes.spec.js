@@ -142,3 +142,148 @@ test('送信中の Ctrl+Enter を無視し、失敗時は入力を保持して�
     cmd: 'commit_changes', repoPath: '/alpha', message: '修正', amend: false,
   }));
 });
+
+async function seedFourChanges(page) {
+  await page.evaluate(() => {
+    git.statuses['/alpha'].changes = ['f1.txt', 'f2.txt', 'f3.txt', 'f4.txt'].map(name => ({
+      path: name, name, dir: '', indexStatus: '.', workStatus: 'M',
+    }));
+  });
+  await page.locator('#btnRefresh').click();
+  await expect(page.locator('.file-row[data-group="u"]')).toHaveCount(4);
+}
+
+test('Shift+クリックで範囲選択し、行の＋ボタンで選択ファイルだけを一括ステージする', async ({ page, app }) => {
+  await seedFourChanges(page);
+  const rows = page.locator('.file-row[data-group="u"]');
+  await rows.nth(0).click({ modifiers: ['Shift'] });
+  await rows.nth(2).click({ modifiers: ['Shift'] });
+  await expect(page.locator('.file-row.selected')).toHaveCount(3);
+  await expect(page.locator('.change-group[data-group="u"] .selection-badge')).toHaveText('3件選択');
+  expect(await app.calls('get_working_diff')).toEqual([]);
+
+  await rows.nth(2).hover();
+  await rows.nth(2).locator('.stage-btn').click();
+
+  await expect(page.locator('.file-row[data-group="s"]')).toHaveCount(3);
+  await expect(page.locator('.file-row[data-group="u"]')).toHaveCount(1);
+  await expect(page.locator('.file-row[data-group="u"] .file-name')).toHaveText('f4.txt');
+  await expect(page.locator('.file-row.selected')).toHaveCount(0);
+  expect(await app.calls('stage_files')).toEqual([
+    { cmd: 'stage_files', repoPath: '/alpha', filePaths: ['f1.txt', 'f2.txt', 'f3.txt'] },
+  ]);
+  expect(await app.calls('stage_all')).toEqual([]);
+});
+
+test('Shift+クリックで範囲選択し、見出しの＋ボタンでも選択ファイルだけを一括ステージし、ステージ済みも一括解除できる', async ({ page, app }) => {
+  await seedFourChanges(page);
+  const unstaged = page.locator('.file-row[data-group="u"]');
+  await unstaged.nth(0).click({ modifiers: ['Shift'] });
+  await unstaged.nth(2).click({ modifiers: ['Shift'] });
+  await expect(page.locator('.file-row.selected')).toHaveCount(3);
+
+  await page.locator('.change-group[data-group="u"] .group-action').click();
+  await expect(page.locator('.file-row[data-group="s"]')).toHaveCount(3);
+  await expect(page.locator('.file-row[data-group="u"]')).toHaveCount(1);
+  expect(await app.calls('stage_files')).toEqual([
+    { cmd: 'stage_files', repoPath: '/alpha', filePaths: ['f1.txt', 'f2.txt', 'f3.txt'] },
+  ]);
+  expect(await app.calls('stage_all')).toEqual([]);
+
+  const staged = page.locator('.file-row[data-group="s"]');
+  await staged.nth(0).click({ modifiers: ['Shift'] });
+  await staged.nth(1).click({ modifiers: ['Shift'] });
+  await expect(page.locator('.file-row.selected')).toHaveCount(2);
+  await page.locator('.change-group[data-group="s"] .group-action').click();
+  await expect(page.locator('.file-row[data-group="s"]')).toHaveCount(1);
+  await expect(page.locator('.file-row[data-group="u"]')).toHaveCount(3);
+  expect(await app.calls('unstage_files')).toEqual([
+    { cmd: 'unstage_files', repoPath: '/alpha', filePaths: ['f1.txt', 'f2.txt'] },
+  ]);
+});
+
+test('Ctrl+クリックで飛び飛びの複数選択、Escape で選択解除できる', async ({ page, app }) => {
+  await seedFourChanges(page);
+  const rows = page.locator('.file-row[data-group="u"]');
+  await rows.nth(0).click({ modifiers: ['Control'] });
+  await rows.nth(3).click({ modifiers: ['Control'] });
+  await expect(page.locator('.file-row.selected')).toHaveCount(2);
+
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.file-row.selected')).toHaveCount(0);
+
+  await rows.nth(0).click({ modifiers: ['Control'] });
+  await rows.nth(3).click({ modifiers: ['Control'] });
+  await rows.nth(3).hover();
+  await rows.nth(3).locator('.stage-btn').click();
+  expect(await app.calls('stage_files')).toEqual([
+    { cmd: 'stage_files', repoPath: '/alpha', filePaths: ['f1.txt', 'f4.txt'] },
+  ]);
+});
+
+test('通常クリックから Shift+クリックおよび逆方向の範囲選択が動作する', async ({ page, app }) => {
+  await seedFourChanges(page);
+  const rows = page.locator('.file-row[data-group="u"]');
+  await rows.nth(0).click();
+  await expect(page.locator('.file-row.selected')).toHaveCount(0);
+  await rows.nth(2).click({ modifiers: ['Shift'] });
+  await expect(page.locator('.file-row.selected')).toHaveCount(3);
+
+  await rows.nth(3).click();
+  await rows.nth(1).click({ modifiers: ['Shift'] });
+  await expect(page.locator('.file-row.selected')).toHaveCount(3);
+  await rows.nth(1).hover();
+  await rows.nth(1).locator('.stage-btn').click();
+  expect(await app.calls('stage_files')).toEqual([
+    { cmd: 'stage_files', repoPath: '/alpha', filePaths: ['f2.txt', 'f3.txt', 'f4.txt'] },
+  ]);
+});
+
+test('未選択行の＋ボタンは選択中の別ファイルを巻き込まずその行だけをステージする', async ({ page, app }) => {
+  await seedFourChanges(page);
+  const rows = page.locator('.file-row[data-group="u"]');
+  await rows.nth(0).click({ modifiers: ['Shift'] });
+  await rows.nth(1).click({ modifiers: ['Shift'] });
+  await expect(page.locator('.file-row.selected')).toHaveCount(2);
+
+  await rows.nth(3).hover();
+  await rows.nth(3).locator('.stage-btn').click();
+  expect(await app.calls('stage_file')).toEqual([
+    { cmd: 'stage_file', repoPath: '/alpha', filePath: 'f4.txt' },
+  ]);
+  expect(await app.calls('stage_files')).toEqual([]);
+  await expect(page.locator('.file-row[data-group="s"]')).toHaveCount(1);
+});
+
+test('キーボードの Shift+矢印で範囲選択し Space で一括ステージできる', async ({ page, app }) => {
+  await seedFourChanges(page);
+  const rows = page.locator('.file-row[data-group="u"]');
+  await rows.nth(0).focus();
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.keyboard.press('Shift+ArrowDown');
+  await expect(page.locator('.file-row.selected')).toHaveCount(3);
+
+  await page.keyboard.press('Space');
+  await expect(page.locator('.file-row[data-group="s"]')).toHaveCount(3);
+  expect(await app.calls('stage_files')).toEqual([
+    { cmd: 'stage_files', repoPath: '/alpha', filePaths: ['f1.txt', 'f2.txt', 'f3.txt'] },
+  ]);
+});
+
+test('別グループを Shift+クリックすると前のグループの選択は解除され混在しない', async ({ page, app }) => {
+  await page.evaluate(() => {
+    git.statuses['/alpha'].changes = [
+      { path: 's1.txt', name: 's1.txt', dir: '', indexStatus: 'M', workStatus: '.' },
+      { path: 'u1.txt', name: 'u1.txt', dir: '', indexStatus: '.', workStatus: 'M' },
+      { path: 'u2.txt', name: 'u2.txt', dir: '', indexStatus: '.', workStatus: 'M' },
+    ];
+  });
+  await page.locator('#btnRefresh').click();
+  await page.locator('.file-row[data-group="u"]').nth(0).click({ modifiers: ['Shift'] });
+  await page.locator('.file-row[data-group="u"]').nth(1).click({ modifiers: ['Shift'] });
+  await expect(page.locator('.file-row.selected')).toHaveCount(2);
+
+  await page.locator('.file-row[data-group="s"]').nth(0).click({ modifiers: ['Shift'] });
+  await expect(page.locator('.file-row.selected')).toHaveCount(1);
+  await expect(page.locator('.file-row[data-group="s"].selected')).toHaveCount(1);
+});

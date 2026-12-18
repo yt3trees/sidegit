@@ -111,11 +111,14 @@ const test = base.extend({
           case 'checkout_branch': status.branch = args.branchName; break;
           case 'create_branch': status.branch = args.newBranchName; break;
           case 'stage_file':
+          case 'stage_files':
           case 'stage_all':
           case 'unstage_file':
+          case 'unstage_files':
           case 'unstage_all':
             for (const file of status.changes) {
               if (cmd.endsWith('_file') && file.path !== args.filePath) continue;
+              if (cmd.endsWith('_files') && !(args.filePaths || []).includes(file.path)) continue;
               const stage = cmd.startsWith('stage');
               file.indexStatus = stage ? 'M' : '.';
               file.workStatus = stage ? '.' : 'M';

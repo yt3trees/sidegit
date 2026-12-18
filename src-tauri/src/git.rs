@@ -328,6 +328,20 @@ pub async fn stage_file(repo_path: &str, file_path: &str) -> Result<(), String> 
     Ok(())
 }
 
+pub async fn stage_files(repo_path: &str, file_paths: &[String]) -> Result<(), String> {
+    if file_paths.is_empty() {
+        return Ok(());
+    }
+    for chunk in file_paths.chunks(100) {
+        let mut args = Vec::with_capacity(2 + chunk.len());
+        args.push("add");
+        args.push("--");
+        args.extend(chunk.iter().map(|s| s.as_str()));
+        run_git(repo_path, &args).await?;
+    }
+    Ok(())
+}
+
 async fn has_head(repo_path: &str) -> bool {
     run_git(repo_path, &["rev-parse", "--verify", "--quiet", "HEAD"]).await.is_ok()
 }
@@ -338,6 +352,23 @@ pub async fn unstage_file(repo_path: &str, file_path: &str) -> Result<(), String
     } else {
         // 初回コミット前 (HEAD が無いリポジトリ) はインデックスから外すしかない
         run_git(repo_path, &["rm", "--cached", "--", file_path]).await?;
+    }
+    Ok(())
+}
+
+pub async fn unstage_files(repo_path: &str, file_paths: &[String]) -> Result<(), String> {
+    if file_paths.is_empty() {
+        return Ok(());
+    }
+    let head = has_head(repo_path).await;
+    for chunk in file_paths.chunks(100) {
+        let mut args: Vec<&str> = if head {
+            vec!["restore", "--staged", "--"]
+        } else {
+            vec!["rm", "--cached", "--"]
+        };
+        args.extend(chunk.iter().map(|s| s.as_str()));
+        run_git(repo_path, &args).await?;
     }
     Ok(())
 }
@@ -1121,6 +1152,79 @@ mod tests {
             discard_file(repo, "[x]y.txt", true).await.unwrap();
             assert!(!dir.join("[x]y.txt").exists());
             assert!(dir.join("xy.txt").exists(), "無関係な未追跡ファイルが削除された");
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stage_and_unstage_multiple_files() {
+        let dir = std::env::temp_dir().join(format!("sidegit_batch_stage_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        sh(&dir, &["init", "-q"]);
+        sh(&dir, &["config", "user.email", "t@t"]);
+        sh(&dir, &["config", "user.name", "t"]);
+        for name in ["f1.txt", "f2.txt", "f3.txt", "f4.txt"] {
+            std::fs::write(dir.join(name), "1\n").unwrap();
+        }
+        sh(&dir, &["add", "."]);
+        sh(&dir, &["commit", "-qm", "init"]);
+        for name in ["f1.txt", "f2.txt", "f3.txt", "f4.txt"] {
+            std::fs::write(dir.join(name), "2\n").unwrap();
+        }
+        let repo = dir.to_str().unwrap();
+        let staged = || {
+            let mut out: Vec<String> = sh(&dir, &["diff", "--cached", "--name-only"])
+                .lines()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            out.sort();
+            out
+        };
+
+        tauri::async_runtime::block_on(async {
+            let target = vec!["f1.txt".to_string(), "f2.txt".to_string(), "f3.txt".to_string()];
+            stage_files(repo, &target).await.unwrap();
+            assert_eq!(staged(), target);
+
+            let unstage_target = vec!["f1.txt".to_string(), "f3.txt".to_string()];
+            unstage_files(repo, &unstage_target).await.unwrap();
+            assert_eq!(staged(), vec!["f2.txt".to_string()]);
+
+            // 空リストはエラーにせず何もしない
+            stage_files(repo, &[]).await.unwrap();
+            unstage_files(repo, &[]).await.unwrap();
+            assert_eq!(staged(), vec!["f2.txt".to_string()]);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stage_and_unstage_multiple_files_without_head() {
+        let dir = std::env::temp_dir().join(format!("sidegit_batch_no_head_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        sh(&dir, &["init", "-q"]);
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(dir.join(name), "1\n").unwrap();
+        }
+        let repo = dir.to_str().unwrap();
+        let staged = || {
+            let mut out: Vec<String> = sh(&dir, &["ls-files", "--cached"])
+                .lines()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            out.sort();
+            out
+        };
+
+        tauri::async_runtime::block_on(async {
+            stage_files(repo, &["a.txt".into(), "b.txt".into()]).await.unwrap();
+            assert_eq!(staged(), vec!["a.txt", "b.txt"]);
+            unstage_files(repo, &["a.txt".into(), "b.txt".into()]).await.unwrap();
+            assert!(staged().is_empty());
         });
         let _ = std::fs::remove_dir_all(&dir);
     }
