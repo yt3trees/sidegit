@@ -39,6 +39,7 @@ pub struct RepoSettings {
     pub effective_user_name: Option<String>,
     pub effective_user_email: Option<String>,
     pub credential_helper: Option<String>,
+    pub fallback_credential_helper: Option<String>,
     pub remotes: Vec<RemoteEntry>,
 }
 
@@ -216,6 +217,37 @@ pub(crate) fn strip_https_userinfo(url: &str) -> String {
     trimmed.to_string()
 }
 
+pub(crate) fn is_gh_credential_helper(helper: &str) -> bool {
+    let lower = helper.to_ascii_lowercase();
+    lower.contains("gh") && lower.contains("git-credential")
+}
+
+async fn fallback_non_gh_credential_helper(repo_path: &str) -> Option<String> {
+    run_git(repo_path, &["config", "--get-all", "credential.helper"])
+        .await
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !is_gh_credential_helper(l))
+                .last()
+                .map(|l| l.to_string())
+        })
+}
+
+async fn effective_credential_helper_for_url(repo_path: &str, url: &str) -> Option<String> {
+    run_git(repo_path, &["config", "--get-urlmatch", "credential.helper", url])
+        .await
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .last()
+                .map(|l| l.to_string())
+        })
+}
+
 async fn git_config_get(repo_path: &str, local_only: bool, key: &str) -> Option<String> {
     let args: Vec<&str> = if local_only {
         vec!["config", "--local", "--get", key]
@@ -270,7 +302,7 @@ pub async fn repo_get_settings(repo_path: String) -> Result<RepoSettings, String
     let effective_user_email = git_config_get(&repo_path, false, "user.email").await;
 
     // 有効な credential.helper の最後の値を取得 (Git は最後に設定された helper を優先)
-    let credential_helper = run_git(&repo_path, &["config", "--get-all", "credential.helper"])
+    let mut credential_helper = run_git(&repo_path, &["config", "--get-all", "credential.helper"])
         .await
         .ok()
         .and_then(|s| {
@@ -280,6 +312,7 @@ pub async fn repo_get_settings(repo_path: String) -> Result<RepoSettings, String
                 .last()
                 .map(|l| l.to_string())
         });
+    let fallback_credential_helper = fallback_non_gh_credential_helper(&repo_path).await;
 
     let raw_remotes = list_remotes(&repo_path).await;
     let mut remotes = Vec::with_capacity(raw_remotes.len());
@@ -291,6 +324,14 @@ pub async fn repo_get_settings(repo_path: String) -> Result<RepoSettings, String
                 let cfg_key = format!("credential.{}.username", key);
                 let local_u = git_config_get(&repo_path, true, &cfg_key).await;
                 let eff_u = git_config_get(&repo_path, false, &cfg_key).await;
+
+                // gh auth setup-git は credential.https://github.com.helper のようにホスト単位で設定するため、
+                // リモート URL に実際に適用される helper も確認する。
+                if let Some(url_helper) = effective_credential_helper_for_url(&repo_path, key).await {
+                    if is_gh_credential_helper(&url_helper) {
+                        credential_helper = Some(url_helper);
+                    }
+                }
                 (local_u, eff_u)
             } else {
                 (None, None)
@@ -314,6 +355,7 @@ pub async fn repo_get_settings(repo_path: String) -> Result<RepoSettings, String
         effective_user_name,
         effective_user_email,
         credential_helper,
+        fallback_credential_helper,
         remotes,
     })
 }
@@ -367,17 +409,38 @@ pub async fn repo_save_settings(
         let parsed_new = parse_remote_url(&next_url);
         let parsed_old = parse_remote_url(&current_url);
 
-        // 旧キーと新キーが異なる場合は旧キーのローカル username も掃除する
+        // 旧キーと新キーが異なる場合は旧キーのローカル username / helper も掃除する
         if let (Some(old_k), Some(new_k)) = (&parsed_old.credential_key, &parsed_new.credential_key) {
             if old_k != new_k {
                 let old_cfg = format!("credential.{}.username", old_k);
                 let _ = run_git(&repo_path, &["config", "--local", "--unset-all", &old_cfg]).await;
+                let old_helper_cfg = format!("credential.{}.helper", old_k);
+                let _ = run_git(&repo_path, &["config", "--local", "--unset-all", &old_helper_cfg]).await;
             }
         }
 
         if let Some(key) = parsed_new.credential_key {
             let cfg_key = format!("credential.{}.username", key);
             git_config_set_or_unset_local(&repo_path, &cfg_key, cred_user).await?;
+
+            let helper_cfg = format!("credential.{}.helper", key);
+            if cred_user.is_some() {
+                // グローバル側で gh auth git-credential がホスト指定で設定されていると、
+                // credential.<key>.username による複数アカウント切替が効かず Push が失敗する。
+                // 非 gh の credential.helper (manager-core 等) が利用できる場合はローカルで上書きする。
+                if let Some(eff_helper) = effective_credential_helper_for_url(&repo_path, &key).await {
+                    if is_gh_credential_helper(&eff_helper) {
+                        if let Some(fallback) = fallback_non_gh_credential_helper(&repo_path).await {
+                            let _ = run_git(&repo_path, &["config", "--local", "--unset-all", &helper_cfg]).await;
+                            run_git(&repo_path, &["config", "--local", "--add", &helper_cfg, ""]).await?;
+                            run_git(&repo_path, &["config", "--local", "--add", &helper_cfg, &fallback]).await?;
+                        }
+                    }
+                }
+            } else {
+                // ローカル固定を解除した場合は、SideGit が設定したローカル helper 上書きも解除してグローバルに戻す
+                let _ = run_git(&repo_path, &["config", "--local", "--unset-all", &helper_cfg]).await;
+            }
         }
     }
 
@@ -524,5 +587,14 @@ mod tests {
             strip_https_userinfo("git@github.com:yt3trees/sidegit.git"),
             "git@github.com:yt3trees/sidegit.git"
         );
+    }
+
+    #[test]
+    fn detect_gh_credential_helper() {
+        assert!(is_gh_credential_helper("!'C:\\Program Files\\GitHub CLI\\gh.exe' auth git-credential"));
+        assert!(is_gh_credential_helper("!/usr/bin/gh auth git-credential"));
+        assert!(!is_gh_credential_helper("manager-core"));
+        assert!(!is_gh_credential_helper("manager"));
+        assert!(!is_gh_credential_helper(""));
     }
 }

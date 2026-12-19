@@ -174,8 +174,10 @@
       const h = (settings.credentialHelper || '').toLowerCase();
       if (h.includes('gh') && h.includes('git-credential')) {
         helperWarn.hidden = false;
-        helperWarn.textContent =
-          '現在 credential.helper に gh CLI が設定されています。GitHub のアカウント固定を有効にするには gh auth switch を使うか、manager-core に戻してください。';
+        const fallback = settings.fallbackCredentialHelper;
+        helperWarn.textContent = fallback
+          ? `現在このリモートの認証ヘルパーに gh CLI が設定されています。「認証アカウント (ローカル固定)」を入力して保存すると、このリポジトリでは自動的に ${fallback} に切り替わり複数アカウントを使い分けられます。`
+          : '現在 credential.helper に gh CLI が設定されています。GitHub のアカウント固定を有効にするには gh auth switch を使うか、manager-core に戻してください。';
       } else {
         helperWarn.hidden = true;
       }
