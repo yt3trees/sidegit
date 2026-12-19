@@ -13,6 +13,7 @@ mod ext_search;
 mod ext_dashboard;
 mod ext_worktrees;
 mod ext_logview;
+mod ext_repo_settings;
 
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::HashMap;
@@ -1797,6 +1798,9 @@ pub fn run() {
             ext_logview::lv_rebase,
             ext_logview::lv_rebase_abort,
             ext_logview::lv_push_branch,
+            ext_repo_settings::repo_get_settings,
+            ext_repo_settings::repo_save_settings,
+            ext_repo_settings::repo_clear_credential,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SideGit");

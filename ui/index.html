@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="css/history.css">
 <link rel="stylesheet" href="css/search.css">
 <link rel="stylesheet" href="css/dashboard.css">
+<link rel="stylesheet" href="css/repo-settings.css">
 </head>
 <body class="is-mini">
   <!-- Edge-Docked Handle -->
@@ -123,6 +124,9 @@
               <span class="menu-check"></span><span>左端</span>
             </button>
             <div class="menu-sep"></div>
+            <button class="menu-item" type="button" role="menuitem" id="menuRepoSettings">
+              <span class="menu-check"></span><span>リポジトリ設定 (アカウント / リモート)…</span>
+            </button>
             <button class="menu-item" type="button" role="menuitem" id="menuPalette">
               <span class="menu-check"></span><span>コマンドパレット</span><kbd>Ctrl+K</kbd>
             </button>
@@ -361,6 +365,66 @@
           <div>追加課金を避けるには、Claude 側で利用枠を超えた有料利用を無効にしてください。</div>
         </div>
         <div id="modalButtons" class="modal-buttons"></div>
+      </div>
+    </div>
+
+    <!-- Repository Settings Modal (account / remotes / presets) -->
+    <div id="repoSettingsModal" class="rs-backdrop" role="dialog" aria-modal="true" aria-labelledby="rsTitle">
+      <div class="rs-modal">
+        <div class="rs-head">
+          <div class="rs-head-title">
+            <h2 id="rsTitle">リポジトリ設定 (アカウント / リモート)</h2>
+            <div id="rsRepoSub" class="rs-repo-sub"></div>
+          </div>
+          <button id="rsBtnClose" class="icon-btn" type="button" aria-label="閉じる">×</button>
+        </div>
+        <div class="rs-body">
+          <section class="rs-section">
+            <div class="rs-section-head">
+              <span class="rs-section-title">アカウントプリセット (1クリック適用)</span>
+            </div>
+            <div id="rsPresetsList" class="rs-presets-row"></div>
+            <div class="rs-preset-save">
+              <input id="rsPresetName" class="rs-input" type="text" placeholder="プリセット名 (例: 個人GitHub / 会社AzDO)" autocomplete="off">
+              <select id="rsPresetProvider" class="rs-select" style="width:auto" aria-label="対象プロバイダ">
+                <option value="github">GitHub</option>
+                <option value="azure">Azure DevOps</option>
+                <option value="any">共通</option>
+              </select>
+              <button id="rsBtnSavePreset" class="rs-btn small" type="button">現在の入力を保存</button>
+            </div>
+          </section>
+
+          <section class="rs-section">
+            <div class="rs-section-head">
+              <span class="rs-section-title">コミット作成者 (ローカル .git/config)</span>
+              <span id="rsUserScopeBadge" class="rs-badge">グローバル設定を使用中</span>
+            </div>
+            <div class="rs-grid">
+              <div class="rs-field">
+                <label for="rsUserName">user.name</label>
+                <input id="rsUserName" class="rs-input" type="text" autocomplete="off" spellcheck="false">
+              </div>
+              <div class="rs-field">
+                <label for="rsUserEmail">user.email</label>
+                <input id="rsUserEmail" class="rs-input" type="text" autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+            <div class="rs-hint">空欄にして保存するとローカル設定を解除し、グローバル設定を使用します。</div>
+          </section>
+
+          <section class="rs-section">
+            <div class="rs-section-head">
+              <span class="rs-section-title">リモート &amp; 認証アカウント</span>
+            </div>
+            <div id="rsHelperWarn" class="rs-warn" hidden></div>
+            <div id="rsRemotesList" class="rs-section"></div>
+          </section>
+        </div>
+        <div class="rs-foot">
+          <button id="rsBtnCancel" class="rs-btn" type="button">キャンセル</button>
+          <button id="rsBtnSave" class="rs-btn primary" type="button">ローカル設定を保存</button>
+        </div>
       </div>
     </div>
 
@@ -696,9 +760,10 @@ async function runBusy(key, btn, fn) {
 // ---------------------------------------------------------------------------
 let toastTimer = null;
 let toastDetail = '';
-function showToast(msg, type = 'info', detail = '', undo = null) {
+function showToast(msg, type = 'info', detail = '', undo = null, actionLabel = 'Undo') {
   const action = $('toastUndo');
   action.hidden = !undo;
+  action.textContent = actionLabel || 'Undo';
   action.onclick = undo;
   const el = $('toast');
   $('toastMsg').textContent = msg;
@@ -717,9 +782,19 @@ function hideToast() {
   $('toastUndo').onclick = null;
 }
 
-function showError(err, prefix = '') {
+function showError(err, prefix = '', repoPath = null) {
   const text = String(err && err.message ? err.message : err);
-  showToast(prefix ? `${prefix}: ${text}` : text, 'error');
+  const fullMsg = prefix ? `${prefix}: ${text}` : text;
+  const isAuth = Boolean(window.SideGit && window.SideGit.isAuthError && window.SideGit.isAuthError(text));
+  if (isAuth && window.SideGit && window.SideGit.openRepoSettings) {
+    const targetRepo = repoPath || state.currentRepo;
+    showToast(fullMsg, 'error', fullMsg, () => {
+      hideToast();
+      window.SideGit.openRepoSettings(targetRepo);
+    }, 'リポジトリ設定');
+  } else {
+    showToast(fullMsg, 'error');
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2519,7 +2594,7 @@ async function handlePush(forceWithLease = false, skipConfirm = false) {
       } else if (!forceWithLease && repo === state.currentRepo && isNonFastForwardError(err)) {
         offerForce = true;
       } else {
-        showError(err, basename(repo) + ' の Push に失敗しました');
+        showError(err, basename(repo) + ' の Push に失敗しました', repo);
       }
     }
   });
@@ -2601,9 +2676,9 @@ async function handlePull(mode = 'default') {
         showToast(basename(repo) + ` の ${modeLabel} をキャンセルしました`);
         if (repo === state.currentRepo) await refreshAll(true);
       } else if (repo === state.currentRepo) {
-        showError(err, `${modeLabel} できませんでした`);
+        showError(err, `${modeLabel} できませんでした`, repo);
         await refreshAll(true);
-      } else showError(err, basename(repo) + ` の ${modeLabel} に失敗しました`);
+      } else showError(err, basename(repo) + ` の ${modeLabel} に失敗しました`, repo);
     }
   });
   renderHeader();
@@ -2626,7 +2701,7 @@ async function doFetch(silent = false) {
       if (window.SideGitTransfers.cancelled(err)) {
         showToast(basename(repo) + ' の fetch をキャンセルしました');
         if (repo === state.currentRepo) await refreshAll(true);
-      } else if (!silent) showError(err, basename(repo) + ' の fetch に失敗しました');
+      } else if (!silent) showError(err, basename(repo) + ' の fetch に失敗しました', repo);
       else console.warn('auto fetch failed:', err);
     }
   });
@@ -3000,6 +3075,7 @@ function paletteCommands() {
     { label: 'Diff パネルを開閉', hint: 'コマンド', run: () => $('btnToggleDiff').click() },
     { label: 'ログ画面を開く (ブランチの履歴・比較・マージ)', hint: 'Ctrl+L', run: () => openLogWindow() },
     { label: '画面端に隠す', hint: 'コマンド', run: () => setDocked(true) },
+    { label: 'リポジトリ設定 (アカウント / リモート)', hint: 'コマンド', run: () => window.SideGit.openRepoSettings && window.SideGit.openRepoSettings() },
     { label: 'リポジトリを追加', hint: 'コマンド', run: handleOpenRepo },
     { label: 'Windows 起動時に自動起動を切り替え', hint: state.autoStart ? '現在: ON' : '現在: OFF', run: toggleAutoStart },
     { label: 'タブを右端に収納', hint: dockSidePref() === 'right' ? '現在の設定' : '収納する端', run: () => { setDockSidePref('right'); setDocked(true); } },
@@ -3262,6 +3338,7 @@ function bindEvents() {
   document.querySelectorAll('[data-dock-side]').forEach((el) => {
     el.addEventListener('click', () => setDockSidePref(el.dataset.dockSide));
   });
+  $('menuRepoSettings').addEventListener('click', () => { closeMenu(); window.SideGit.openRepoSettings && window.SideGit.openRepoSettings(); });
   $('menuPalette').addEventListener('click', () => { closeMenu(); openPalette(); });
   $('menuShortcuts').addEventListener('click', () => { closeMenu(); showShortcuts(); });
   $('menuQuit').addEventListener('click', () => {
@@ -3540,5 +3617,6 @@ init();
   <script src="js/search.js"></script>
   <script src="js/dashboard.js"></script>
   <script src="js/worktrees.js"></script>
+  <script src="js/repo-settings.js"></script>
 </body>
 </html>

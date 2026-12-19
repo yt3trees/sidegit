@@ -1,0 +1,346 @@
+/* Repository Settings Modal (account / remotes / presets) */
+.rs-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.62);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  z-index: 600;
+  padding: 12px;
+}
+
+.rs-backdrop.open {
+  display: flex;
+}
+
+.rs-modal {
+  width: min(460px, 100%);
+  max-height: 92vh;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--text);
+}
+
+.rs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.rs-head-title {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.rs-head-title h2 {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.rs-repo-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rs-body {
+  padding: 12px 14px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.rs-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rs-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rs-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.rs-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 10px;
+  font-size: 10px;
+  font-weight: 500;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-muted);
+}
+
+.rs-badge.local {
+  border-color: rgba(63, 185, 80, 0.45);
+  background: rgba(63, 185, 80, 0.12);
+  color: var(--green);
+}
+
+.rs-badge.github {
+  border-color: rgba(88, 166, 255, 0.45);
+  background: rgba(88, 166, 255, 0.12);
+  color: var(--blue);
+}
+
+.rs-badge.azure {
+  border-color: rgba(163, 113, 247, 0.45);
+  background: rgba(163, 113, 247, 0.12);
+  color: var(--purple);
+}
+
+.rs-badge.ssh {
+  border-color: rgba(210, 153, 34, 0.45);
+  background: rgba(210, 153, 34, 0.12);
+  color: var(--amber);
+}
+
+.rs-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+@media (max-width: 380px) {
+  .rs-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.rs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.rs-field label {
+  font-size: 11px;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.rs-input,
+.rs-select {
+  width: 100%;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-family: var(--font-ui);
+  min-width: 0;
+}
+
+.rs-input.mono {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.rs-input:focus,
+.rs-select:focus {
+  outline: none;
+  border-color: var(--blue);
+}
+
+.rs-hint {
+  font-size: 11px;
+  color: var(--text-dim);
+  line-height: 1.45;
+}
+
+.rs-warn {
+  font-size: 11px;
+  color: var(--amber);
+  background: rgba(210, 153, 34, 0.1);
+  border: 1px solid rgba(210, 153, 34, 0.35);
+  border-radius: 5px;
+  padding: 6px 8px;
+  line-height: 1.45;
+}
+
+.rs-presets-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rs-preset-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  border-radius: 5px;
+  padding: 2px 4px 2px 8px;
+  font-size: 11.5px;
+}
+
+.rs-preset-apply {
+  background: transparent;
+  border: none;
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 2px;
+}
+
+.rs-preset-apply:hover {
+  color: var(--blue);
+}
+
+.rs-preset-del {
+  background: transparent;
+  border: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 3px;
+}
+
+.rs-preset-del:hover {
+  color: var(--red);
+  background: rgba(248, 81, 73, 0.14);
+}
+
+.rs-preset-save {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.rs-preset-save .rs-input {
+  flex: 1;
+}
+
+.rs-remote-card {
+  border: 1px solid var(--border);
+  background: rgba(13, 17, 23, 0.55);
+  border-radius: 6px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rs-remote-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rs-remote-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.rs-remote-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rs-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 5px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-family: var(--font-ui);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.rs-btn:hover:enabled {
+  background: var(--surface-hover);
+}
+
+.rs-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.rs-btn.small {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
+.rs-btn.primary {
+  background: var(--green-btn);
+  border-color: var(--green-btn);
+  color: #fff;
+  font-weight: 500;
+}
+
+.rs-btn.primary:hover:enabled {
+  background: var(--green-btn-hover);
+}
+
+.rs-btn.danger-subtle {
+  color: var(--amber);
+  border-color: rgba(210, 153, 34, 0.4);
+  background: transparent;
+}
+
+.rs-btn.danger-subtle:hover:enabled {
+  background: rgba(210, 153, 34, 0.14);
+}
+
+.rs-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+
+#toastUndo {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
