@@ -77,3 +77,24 @@ test('無効な追加先は一覧に保存せず現在の選択を維持する',
   await page.locator('#btnRepoPicker').click();
   await expect(page.locator('.repo-item-name')).toHaveText(['alpha', 'beta']);
 });
+
+test('追加したリポジトリはアプリ設定ファイルへ保存され、localStorage が消えても復元される', async ({ page, app }) => {
+  // まず alpha を外してから再追加する (/alpha はリロード後も fixture の statuses に存在する)
+  await remove(page, 'alpha');
+  await expect(page.locator('#repoName')).toHaveText('beta');
+
+  await page.evaluate(() => { git.folder = '/alpha'; });
+  await page.locator('#btnRepoPicker').click();
+  await page.locator('#btnAddRepoPop').click();
+  await expect(page.locator('#repoName')).toHaveText('alpha');
+
+  const saves = await app.calls('save_app_state');
+  expect(saves.some(c => Array.isArray(c.repos) && c.repos.includes('/alpha'))).toBe(true);
+
+  // WebView2 の localStorage が失われた状態を模擬してリロード
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await expect(page.locator('#repoName')).toHaveText('alpha');
+  await page.locator('#btnRepoPicker').click();
+  await expect(page.locator('.repo-item-name')).toHaveText(['alpha', 'beta']);
+});

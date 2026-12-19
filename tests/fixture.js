@@ -210,6 +210,25 @@ const test = base.extend({
           case 'cancel_transfer':
           case 'fetch_repo':
           case 'pull_repo':
+          case 'load_app_state': {
+            try {
+              const raw = sessionStorage.getItem('mockAppState');
+              if (raw) return JSON.parse(raw);
+            } catch {}
+            return { repos: null, settings: null, accountPresets: null };
+          }
+          case 'save_app_state': {
+            try {
+              const prev = JSON.parse(sessionStorage.getItem('mockAppState') || '{}');
+              const next = {
+                repos: args.repos !== undefined ? args.repos : (prev.repos ?? null),
+                settings: args.settings !== undefined ? args.settings : (prev.settings ?? null),
+                accountPresets: args.accountPresets !== undefined ? args.accountPresets : (prev.accountPresets ?? null),
+              };
+              sessionStorage.setItem('mockAppState', JSON.stringify(next));
+            } catch {}
+            break;
+          }
           case 'stash_push': break;
           default: window.git.unknown.push(cmd);
         }

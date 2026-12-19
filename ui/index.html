@@ -849,6 +849,64 @@ function loadSavedRepos() {
 
 function saveRepos() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state.repos));
+  if (isTauri) {
+    invoke('save_app_state', { repos: state.repos }).catch((err) => {
+      console.warn('save_app_state (repos) failed:', err);
+    });
+  }
+}
+
+async function hydratePersistedState() {
+  if (!isTauri) return;
+  try {
+    const persisted = await invoke('load_app_state');
+    if (!persisted || typeof persisted !== 'object') return;
+    const migrate = {};
+
+    if (Array.isArray(persisted.repos)) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(persisted.repos));
+    } else {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) migrate.repos = parsed;
+        } catch {}
+      }
+    }
+
+    if (persisted.settings && typeof persisted.settings === 'object' && !Array.isArray(persisted.settings)) {
+      localStorage.setItem('sidegit.settings.v1', JSON.stringify(persisted.settings));
+    } else {
+      const raw = localStorage.getItem('sidegit.settings.v1');
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) migrate.settings = parsed;
+        } catch {}
+      }
+    }
+
+    if (Array.isArray(persisted.accountPresets)) {
+      localStorage.setItem('sidegit.accountPresets.v1', JSON.stringify(persisted.accountPresets));
+    } else {
+      const raw = localStorage.getItem('sidegit.accountPresets.v1');
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) migrate.accountPresets = parsed;
+        } catch {}
+      }
+    }
+
+    if (Object.keys(migrate).length > 0) {
+      invoke('save_app_state', migrate).catch((err) => {
+        console.warn('save_app_state (migrate) failed:', err);
+      });
+    }
+  } catch (err) {
+    console.warn('load_app_state failed:', err);
+  }
 }
 
 function renderRepoSelect() {
@@ -3569,6 +3627,7 @@ async function init() {
   await restoreDockState();
   try {
     bindEvents();
+    await hydratePersistedState();
     loadSavedRepos();
 
     const settings = loadSettings();

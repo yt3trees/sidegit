@@ -264,6 +264,12 @@
   function saveSettings(patch) {
     const next = Object.assign(loadSettings(), patch);
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+    const tauriInvoke = global.__TAURI__ && global.__TAURI__.core && global.__TAURI__.core.invoke;
+    if (typeof tauriInvoke === 'function') {
+      tauriInvoke('save_app_state', { settings: next }).catch((err) => {
+        console.warn('save_app_state (settings) failed:', err);
+      });
+    }
     return next;
   }
 

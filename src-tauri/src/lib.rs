@@ -458,6 +458,94 @@ struct TrayState {
     autostart_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
 }
 
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct PersistedAppState {
+    #[serde(default)]
+    repos: Option<Vec<String>>,
+    #[serde(default)]
+    settings: Option<serde_json::Value>,
+    #[serde(default)]
+    account_presets: Option<serde_json::Value>,
+}
+
+#[derive(Default)]
+struct AppPersistState {
+    lock: Mutex<()>,
+}
+
+fn app_state_path(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|d| d.join("app-state.json"))
+}
+
+fn read_app_state_from_path(path: &std::path::Path) -> PersistedAppState {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return PersistedAppState::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn write_app_state_to_path(path: &std::path::Path, st: &PersistedAppState) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("設定ディレクトリを作成できませんでした: {}", e))?;
+    }
+    let json = serde_json::to_string_pretty(st)
+        .map_err(|e| format!("設定のシリアライズに失敗しました: {}", e))?;
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, &json).is_ok() && std::fs::rename(&tmp, path).is_ok() {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&tmp);
+    std::fs::write(path, &json).map_err(|e| format!("設定ファイルを書き込めませんでした: {}", e))
+}
+
+fn merge_and_write_app_state(
+    path: &std::path::Path,
+    repos: Option<Vec<String>>,
+    settings: Option<serde_json::Value>,
+    account_presets: Option<serde_json::Value>,
+) -> Result<PersistedAppState, String> {
+    let mut current = read_app_state_from_path(path);
+    if let Some(r) = repos {
+        current.repos = Some(r);
+    }
+    if let Some(s) = settings {
+        current.settings = Some(s);
+    }
+    if let Some(p) = account_presets {
+        current.account_presets = Some(p);
+    }
+    write_app_state_to_path(path, &current)?;
+    Ok(current)
+}
+
+#[tauri::command]
+fn load_app_state(app: AppHandle, persist: State<'_, AppPersistState>) -> PersistedAppState {
+    let _guard = persist.lock.lock();
+    let Some(path) = app_state_path(&app) else {
+        return PersistedAppState::default();
+    };
+    read_app_state_from_path(&path)
+}
+
+#[tauri::command]
+fn save_app_state(
+    app: AppHandle,
+    persist: State<'_, AppPersistState>,
+    repos: Option<Vec<String>>,
+    settings: Option<serde_json::Value>,
+    account_presets: Option<serde_json::Value>,
+) -> Result<(), String> {
+    let _guard = persist.lock.lock().map_err(|e| e.to_string())?;
+    let path = app_state_path(&app)
+        .ok_or_else(|| "設定ファイルの保存先を取得できませんでした".to_string())?;
+    merge_and_write_app_state(&path, repos, settings, account_presets)?;
+    Ok(())
+}
+
 fn window_state_path(app: &AppHandle) -> Option<PathBuf> {
     app.path()
         .app_config_dir()
@@ -1434,6 +1522,7 @@ pub fn run() {
             latest: Mutex::new(None),
             save_seq: AtomicU64::new(0),
         })
+        .manage(AppPersistState::default())
         .manage(TrayState {
             autostart_item: Mutex::new(None),
         })
@@ -1801,10 +1890,74 @@ pub fn run() {
             ext_repo_settings::repo_get_settings,
             ext_repo_settings::repo_save_settings,
             ext_repo_settings::repo_clear_credential,
+            load_app_state,
+            save_app_state,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SideGit");
 
     #[cfg(windows)]
     drop(single_instance_guard);
+}
+
+#[cfg(test)]
+mod app_state_tests {
+    use super::*;
+
+    #[test]
+    fn merge_and_persist_app_state_preserves_other_fields() {
+        let dir = std::env::temp_dir().join(format!(
+            "sidegit_app_state_test_{}",
+            std::process::id()
+        ));
+        let path = dir.join("app-state.json");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 初期状態は空
+        let empty = read_app_state_from_path(&path);
+        assert_eq!(empty, PersistedAppState::default());
+
+        // repos だけ保存
+        merge_and_write_app_state(
+            &path,
+            Some(vec!["C:\\work\\a".into(), "C:\\work\\b".into()]),
+            None,
+            None,
+        )
+        .unwrap();
+
+        // settings だけ更新しても repos は保持される
+        merge_and_write_app_state(
+            &path,
+            None,
+            Some(serde_json::json!({ "pinned": false, "lastRepo": "C:\\work\\a" })),
+            None,
+        )
+        .unwrap();
+
+        // account_presets だけ更新しても repos と settings は保持される
+        merge_and_write_app_state(
+            &path,
+            None,
+            None,
+            Some(serde_json::json!([{ "id": "1", "name": "personal" }])),
+        )
+        .unwrap();
+
+        let loaded = read_app_state_from_path(&path);
+        assert_eq!(
+            loaded.repos,
+            Some(vec!["C:\\work\\a".to_string(), "C:\\work\\b".to_string()])
+        );
+        assert_eq!(
+            loaded.settings,
+            Some(serde_json::json!({ "pinned": false, "lastRepo": "C:\\work\\a" }))
+        );
+        assert_eq!(
+            loaded.account_presets,
+            Some(serde_json::json!([{ "id": "1", "name": "personal" }]))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

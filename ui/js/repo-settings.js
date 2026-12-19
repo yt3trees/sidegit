@@ -41,6 +41,11 @@
     } catch {
       // ignore storage quota errors
     }
+    if (SG.isTauri) {
+      SG.invoke('save_app_state', { accountPresets: list }).catch((err) => {
+        console.warn('save_app_state (accountPresets) failed:', err);
+      });
+    }
   }
 
   function providerLabel(provider) {
