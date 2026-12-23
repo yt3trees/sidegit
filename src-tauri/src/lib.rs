@@ -1474,10 +1474,15 @@ fn watch_repo(
             }) {
                 checker.clear();
             }
-            // .git/index.lock などの一時ファイル・オブジェクト・ignore 対象 (target/ 等) の更新は無視する
+            // .git/index.lock などの一時ファイル・オブジェクト・ignore 対象 (target/ 等) の更新は無視する。
+            // core.fsmonitor=true では git status のたびに .git/fsmonitor--daemon/ に cookie ファイルが作られるため、
+            // これも無視しないと status → 監視イベント → status … と更新が止まらず、結果が表示されない
             let ignored = event.paths.iter().all(|p| {
                 let s = p.to_string_lossy();
-                s.ends_with(".lock") || s.contains("\\.git\\objects\\") || checker.is_ignored(p)
+                s.ends_with(".lock")
+                    || s.contains("\\.git\\objects\\")
+                    || s.contains("\\.git\\fsmonitor--daemon")
+                    || checker.is_ignored(p)
             });
             if ignored {
                 return;
