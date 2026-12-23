@@ -639,45 +639,57 @@ pub async fn create_branch(repo_path: &str, new_branch_name: &str) -> Result<Str
     run_git(repo_path, &["checkout", "-b", trimmed]).await
 }
 
-fn parse_refs(raw: &str) -> Vec<RefBadge> {
-    let mut badges = Vec::new();
-    for token in raw.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        if let Some(head_target) = token.strip_prefix("HEAD -> ") {
-            badges.push(RefBadge {
-                label: head_target.to_string(),
-                kind: "head".to_string(),
-            });
-        } else if token == "HEAD" {
-            badges.push(RefBadge {
-                label: "HEAD".to_string(),
-                kind: "head".to_string(),
-            });
-        } else if let Some(tag) = token.strip_prefix("tag: ") {
-            badges.push(RefBadge {
-                label: tag.to_string(),
-                kind: "tag".to_string(),
-            });
-        } else if token.contains('/') {
-            if token.ends_with("/HEAD") {
-                continue;
-            }
-            badges.push(RefBadge {
-                label: token.to_string(),
-                kind: "remote".to_string(),
-            });
+/// コミットごとのブランチ名・タグ名を返す。
+/// git log の %D は refs/copilot/ なども含む全 ref を読み込むため、ref が数千あると数秒かかる。
+/// 表示する ref だけを for-each-ref で取得する
+async fn ref_badges(repo_path: &str) -> Result<HashMap<String, Vec<RefBadge>>, String> {
+    let refs = run_git(
+        repo_path,
+        &["for-each-ref", "--format=%(HEAD)%1f%(objectname)%1f%(*objectname)%1f%(refname)", "refs/heads", "refs/tags", "refs/remotes"],
+    )
+    .await?;
+
+    let mut map: HashMap<String, Vec<RefBadge>> = HashMap::new();
+    let mut on_branch = false;
+    for line in refs.lines() {
+        let fields: Vec<&str> = line.split('\x1f').collect();
+        let [mark, object, peeled, name] = fields[..] else {
+            continue;
+        };
+        let (label, kind) = if let Some(n) = name.strip_prefix("refs/heads/") {
+            (n.to_string(), if mark == "*" { "head" } else { "local" })
+        } else if let Some(n) = name.strip_prefix("refs/tags/") {
+            (n.to_string(), "tag")
+        } else if let Some(n) = name.strip_prefix("refs/remotes/").filter(|n| !n.ends_with("/HEAD")) {
+            (n.to_string(), "remote")
         } else {
-            badges.push(RefBadge {
-                label: token.to_string(),
-                kind: "local".to_string(),
-            });
+            continue;
+        };
+        on_branch |= kind == "head";
+        // 注釈付きタグはタグオブジェクトではなく、指しているコミットに付ける
+        let hash = if peeled.is_empty() { object } else { peeled };
+        let badges = map.entry(hash.to_string()).or_default();
+        let badge = RefBadge { label, kind: kind.to_string() };
+        if kind == "head" {
+            badges.insert(0, badge);
+        } else {
+            badges.push(badge);
         }
     }
-    badges
+    // detached HEAD (コミットがまだ無いリポジトリでは HEAD を解決できない)
+    if !on_branch {
+        if let Ok(hash) = run_git(repo_path, &["rev-parse", "--verify", "-q", "HEAD"]).await {
+            map.entry(hash.trim().to_string())
+                .or_default()
+                .insert(0, RefBadge { label: "HEAD".to_string(), kind: "head".to_string() });
+        }
+    }
+    Ok(map)
 }
 
 pub async fn get_commit_log(repo_path: &str, limit: usize) -> Result<Vec<CommitItem>, String> {
     let limit_str = limit.to_string();
-    let format = "%H%x1f%h%x1f%P%x1f%D%x1f%s%x1f%an%x1f%ar%x1f%at";
+    let format = "%H%x1f%h%x1f%P%x1f%s%x1f%an%x1f%ar%x1f%at";
     let out = run_git(
         repo_path,
         // --all は refs/copilot/ 等の非ブランチ ref まで拾うため、表示対象を明示する
@@ -699,6 +711,7 @@ pub async fn get_commit_log(repo_path: &str, limit: usize) -> Result<Vec<CommitI
         Err(e) => return Err(e),
     };
 
+    let mut ref_map = ref_badges(repo_path).await?;
     let mut commits = Vec::new();
     // 簡易レーン割り当て (SVG グラフ描画用)
     let mut lanes: Vec<Option<String>> = Vec::new();
@@ -706,7 +719,7 @@ pub async fn get_commit_log(repo_path: &str, limit: usize) -> Result<Vec<CommitI
 
     for line in out.lines() {
         let fields: Vec<&str> = line.split('\x1f').collect();
-        if fields.len() < 8 {
+        if fields.len() < 7 {
             continue;
         }
         let hash = fields[0].to_string();
@@ -715,11 +728,11 @@ pub async fn get_commit_log(repo_path: &str, limit: usize) -> Result<Vec<CommitI
             .split_whitespace()
             .map(|s| s.to_string())
             .collect();
-        let refs = parse_refs(fields[3]);
-        let subject = fields[4].to_string();
-        let author = fields[5].to_string();
-        let date = fields[6].to_string();
-        let timestamp: i64 = fields[7].trim().parse().unwrap_or(0);
+        let refs = ref_map.remove(&hash).unwrap_or_default();
+        let subject = fields[3].to_string();
+        let author = fields[4].to_string();
+        let date = fields[5].to_string();
+        let timestamp: i64 = fields[6].trim().parse().unwrap_or(0);
 
         let lane = if let Some(idx) = lanes.iter().position(|slot| slot.as_deref() == Some(hash.as_str())) {
             idx
