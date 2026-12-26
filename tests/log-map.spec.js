@@ -179,3 +179,62 @@ test('確認済みにした後も、線の丸と行の高さが揃う', async ({
   await expect(page.locator('.lvm-none')).toBeVisible();
   await expect.poll(gaps).toBeLessThan(2);
 });
+
+test('統合先を開くと、マージ済みのブランチをマージと分岐元のコミットにつなぐ', async ({ page, log }) => {
+  await expand(page, 'main');
+  const order = await page.locator('.lvm-row[data-hash], .lvm-news').evaluateAll(els => els.map(el => el.dataset.hash || el.dataset.news));
+  expect(order[order.indexOf('c06f2c1d77ff') + 1]).toBe('fix/push-timeout');
+  // 線の両端が、マージの丸と分岐元の丸の中心に重なる
+  const gap = (attr, hash, end) => page.evaluate(([attr, hash, end]) => {
+    const path = document.querySelector(`.lvm-graph path[${attr}]`);
+    const row = document.querySelector(`.lvm-row[data-hash="${hash}"]`).getBoundingClientRect();
+    const p = path.getPointAtLength(end ? path.getTotalLength() : 0);
+    const at = new DOMPoint(p.x, p.y).matrixTransform(path.getScreenCTM());
+    const y = row.top + row.height / 2;
+    const dot = [...document.querySelectorAll('.lvm-graph circle')].map(c => c.getBoundingClientRect())
+      .find(c => Math.abs(c.left + c.width / 2 - at.x) < 1 && Math.abs(c.top + c.height / 2 - at.y) < 1);
+    return dot ? Math.abs(y - at.y) : Infinity;
+  }, [attr, hash, end]);
+  const linked = async () => {
+    await expect.poll(() => gap('data-merge="c09d2f6a1822"', 'c06f2c1d77ff', false)).toBeLessThan(2);
+    await expect.poll(() => gap('data-fork="c10e3b8f4544"', 'c10e3b8f4544', true)).toBeLessThan(2);
+  };
+  await linked();
+  await expand(page, 'fix/push-timeout');
+  await expect(row(page, '認証プロンプトを無効化')).toBeVisible();
+  await linked();
+  // 確認済みの側でも同じようにつながる
+  await page.locator('#lvMapSeen').click();
+  await expect(page.locator('.lvm-none')).toBeVisible();
+  await expand(page, 'seen:main');
+  await linked();
+});
+
+test('枝分かれが入り組んでいても、分岐元と違うコミットへ線をつながない', async ({ page, log }) => {
+  const result = await page.evaluate(() => {
+    const now = new Date();
+    const build = (rows, tips, head) => {
+      const list = rows.map(([hash, ...parents], i) => ({ hash, parents, subject: hash, author: 'A', timestamp: Math.floor(now / 1000) - i * 60 }));
+      const refs = Object.entries(tips).map(([name, target]) => ({ name, kind: 'local', target }));
+      const args = { list, refs, head: tips[head], headBranch: head, now };
+      const keys = SideGitLogMap.build(args).lines.filter(l => l.key).map(l => l.key);
+      const m = SideGitLogMap.build({ ...args, expanded: new Set(keys) });
+      const of = name => m.lines.find(l => l.kind === 'news' && l.b.name === name).b;
+      return { order: m.lines.filter(l => l.kind === 'commit').map(l => l.hash).join(' '), of };
+    };
+    // 作業中のブランチがすでにマージされている
+    const active = build([['WT', 'f1'], ['m2', 'm1', 'f1'], ['f1', 'm1'], ['m1']], { main: 'm2', feat: 'f1' }, 'feat');
+    // 同じブランチを 2 回マージしている
+    const twice = build([['m3', 'm2', 'f2'], ['f2', 'f1'], ['m2', 'm1', 'f1'], ['f1', 'm1'], ['m1']], { main: 'm3', feat: 'f2' }, 'main');
+    // 互いに取り込み合っていて、分岐元を下に置けない
+    const mutual = build([['b2', 'b1', 'a2'], ['a2', 'a1', 'b1'], ['b1', 'a1'], ['a1', 'm1'], ['m1']], { main: 'm1', a: 'a2', b: 'b2' }, 'main');
+    return {
+      active: [active.order, active.of('feat').merge?.hash, active.of('feat').fork?.hash],
+      twice: [twice.order, twice.of('feat').merge?.hash, twice.of('feat').fork?.hash],
+      mutual: ['a', 'b'].map(n => mutual.of(n)).map(b => b.fork ? b.fork.hash : b.loose),
+    };
+  });
+  expect(result.active).toEqual(['WT m2 f1 m1', 'm2', 'm1']);
+  expect(result.twice).toEqual(['m3 m2 f2 f1 m1', 'm3', 'm1']);
+  expect(result.mutual).toEqual(['m1', 'a1']);
+});

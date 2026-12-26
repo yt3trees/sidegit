@@ -224,28 +224,106 @@
     const lines = [];
     if (row.has('WT')) lines.push({ kind: 'commit', b: owner.get('WT'), hash: 'WT', h: ROW_H });
     lines.push({ kind: 'since', h: NOTE_H });
+    // 開いているブランチの中にマージや分岐元の行が見えていれば、実際のつながりに沿ってその隣に並べる。
+    // マージ済みのブランチはマージのすぐ下、まだのものは自分に含まれるコミットのすぐ上に置く
+    const below = new Map();
+    const above = new Map();
+    const parentOf = new Map();
+    for (const groups of [news, old]) {
+      const shownIn = new Map();
+      const mergedAt = new Map();
+      for (const g of groups) {
+        if (!expanded.has(g.key)) continue;
+        for (const h of g.commits.slice(0, OPEN_LIMIT)) {
+          shownIn.set(h, g);
+          for (const p of at(h).parents.slice(1)) mergedAt.set(p, h);
+        }
+      }
+      const placedIn = new Map();
+      const attach = (g, host, map, hash) => {
+        for (let up = host; up; up = parentOf.get(up)) if (up === g) return false; // 互いの中に入ると両方とも消える
+        parentOf.set(g, host);
+        const from = placedIn.get(g);
+        if (from) from.splice(from.indexOf(g), 1);
+        if (!map.has(hash)) map.set(hash, []);
+        map.get(hash).push(g);
+        placedIn.set(g, map.get(hash));
+        return true;
+      };
+      for (const g of groups) {
+        const merge = mergedAt.get(g.b.tip);
+        if (g.b.trunk || !merge || g.commits[0] !== g.b.tip) continue;
+        // 取り込んだ側の古いコミットもこのブランチから分かれていれば、分岐元が上に来ないようその下まで下げる
+        const host = shownIn.get(merge);
+        const root = g.commits.at(-1);
+        attach(g, host, below, host.commits.slice(0, OPEN_LIMIT).findLast((h) => h === merge || reach([h]).has(root)));
+      }
+      if (!shownIn.size) continue;
+      // 並べ替えるたびに上下が変わるため、自分に含まれるコミットが上に残らなくなるまで繰り返す
+      const fixed = new Set(parentOf.keys());
+      const reached = new Map(groups.map((g) => [g, reach([g.commits[0]])]));
+      const place = () => {
+        const rows = [];
+        const walk = (g) => {
+          rows.push({ g });
+          if (!expanded.has(g.key)) return;
+          for (const hash of g.commits.slice(0, OPEN_LIMIT)) {
+            (above.get(hash) || []).forEach(walk);
+            rows.push({ g, hash });
+            (below.get(hash) || []).forEach(walk);
+          }
+        };
+        groups.filter((g) => !parentOf.has(g)).forEach(walk);
+        for (const g of groups) {
+          if (g.b.trunk || fixed.has(g)) continue;
+          for (const l of rows) {
+            if (l.g === g) break;
+            if (l.hash && reached.get(g).has(l.hash) && attach(g, l.g, above, l.hash)) return true;
+          }
+        }
+        return false;
+      };
+      // 互いに取り込み合うブランチは順序が決まらず、入れ替わり続けることがあるので回数を区切る
+      for (let i = groups.length * 2; i > 0 && place(); i--);
+    }
     const addGroup = ({ b, key, commits }, done) => {
       const open = expanded.has(key);
       lines.push({ kind: 'news', b, key, commits, open, done, merged: !b.trunk && inTrunk.has(b.tip), h: ROW_H });
       if (!open) return;
-      for (const hash of commits.slice(0, OPEN_LIMIT)) lines.push({ kind: 'commit', b, hash, done, h: ROW_H });
+      for (const hash of commits.slice(0, OPEN_LIMIT)) {
+        for (const g of above.get(hash) || []) addGroup(g, done);
+        lines.push({ kind: 'commit', b, hash, done, h: ROW_H });
+        for (const g of below.get(hash) || []) addGroup(g, done);
+      }
       if (commits.length > OPEN_LIMIT) lines.push({ kind: 'more', b, count: commits.length - OPEN_LIMIT, h: NOTE_H });
     };
-    for (const g of news) addGroup(g, false);
+    for (const g of news) if (!parentOf.has(g)) addGroup(g, false);
     if (!news.length) lines.push({ kind: 'none', h: ROW_H });
     if (seen) lines.push({ kind: 'seen', h: NOTE_H });
-    for (const g of old) addGroup(g, true);
+    for (const g of old) if (!parentOf.has(g)) addGroup(g, true);
     let downHeight = 0;
     for (const l of lines) { l.y = downHeight; downHeight += l.h; }
     const newCount = news.reduce((n, g) => n + g.commits.length, 0);
 
+    const lineOf = new Map(lines.flatMap((l, i) => (l.kind === 'commit' ? [[l.hash, i]] : [])));
     // 縦線が占める行の範囲。-1 は現在時刻の線まで伸びることを表す
     for (const b of branches) {
       const own = lines.flatMap((l, i) => (l.b === b ? [i] : []));
       b.shown = b.trunk || b.upcoming || own.length > 0;
       // 未コミットの変更は現在の作業なので、必ず今の線につなぐ
-      b.top = b.trunk || b.upcoming || owner.get('WT') === b ? -1 : own[0];
+      const first = own.find((i) => lines[i].kind === 'news');
+      // 先端を取り込んだマージの行が上に見えていれば、そこからつなぐ
+      const merge = b.trunk || first === undefined || lines[first].commits[0] !== b.tip ? -1
+        : lines.findLastIndex((l, i) => i < first && l.kind === 'commit' && at(l.hash).parents.indexOf(b.tip) > 0);
+      b.merge = merge < 0 ? null : lines[merge];
+      b.top = b.trunk || b.upcoming || owner.get('WT') === b ? -1 : b.merge ? merge : own[0];
       b.bottom = b.trunk ? lines.length : own.length ? own.at(-1) : -1;
+      // 分岐元のコミットが下に見えていれば、そこまで線を伸ばす
+      const fork = b.trunk || first === undefined ? undefined : lineOf.get(at(b.commits.at(-1)).parents[0]);
+      b.fork = fork > b.bottom ? lines[fork] : null;
+      // 互いに取り込み合うブランチは分岐元が上に来ることがある。違う場所へつながないよう、線を戻さない
+      b.loose = fork !== undefined && !b.fork;
+      if (b.fork) b.bottom = fork;
     }
 
     const laneEnds = [];
@@ -318,7 +396,7 @@
     if (m.trunk) paths += line(`M${x(0)} ${nowY} V${height}`, m.trunk.color, 'opacity=".7"');
     for (const b of m.live) nodes += `<circle ${off(b)}cx="${x(b.lane)}" cy="${nowY}" r="3.5" fill="${b.color}"/>`;
 
-    // 幹以外は、まとめた行の下で幹へ戻す。実際の分岐点は履歴で見られるため、ここでは省く
+    // 幹以外は、マージや分岐元の行が見えていればそこへつなぐ。見えていなければ、まとめた行の上下で幹につなぐ
     const spans = new Map();
     for (const l of m.lines) {
       if (!l.b) continue;
@@ -334,12 +412,21 @@
       if (wt) paths += line(`M${cx} ${nowY} V${y(solid || wt)}`, b.color, off(b) + DASH);
       if (!solid) continue;
       if (!wt && b.top === -1) paths += line(`M${cx} ${nowY} V${y(solid)}`, b.color, off(b));
-      else if (!wt && solid.merged) {
+      if (b.merge) {
+        const from = x(b.merge.b.lane);
+        const my = y(b.merge);
+        paths += line(`M${from} ${my} H${cx - Math.sign(cx - from) * R} Q${cx} ${my} ${cx} ${my + R} V${y(solid)}`, b.color, `${off(b)}data-merge="${esc(b.tip)}" `);
+      } else if (!wt && b.top !== -1 && solid.merged) {
         const up = y(solid) - ROW_H / 2 + 4;
         paths += line(`M${x(0)} ${up} H${cx - R} Q${cx} ${up} ${cx} ${up + R} V${y(solid)}`, b.color, off(b));
       }
-      const end = y(last) + last.h / 2 - 4;
-      paths += line(`M${cx} ${y(solid)} V${end - R} Q${cx} ${end} ${cx - R} ${end} H${x(0)}`, b.color, off(b));
+      if (b.loose) {
+        paths += line(`M${cx} ${y(solid)} V${y(last)}`, b.color, off(b));
+        continue;
+      }
+      const end = b.fork ? y(b.fork) : y(last) + last.h / 2 - 4;
+      const to = x(b.fork ? b.fork.b.lane : 0);
+      paths += line(`M${cx} ${y(solid)} V${end - R} Q${cx} ${end} ${cx - Math.sign(cx - to) * R} ${end} H${to}`, b.color, `${off(b)}${b.fork ? `data-fork="${esc(b.fork.hash)}" ` : ''}`);
     }
     for (const l of m.lines) {
       if (l.kind !== 'commit' && l.kind !== 'news') continue;
