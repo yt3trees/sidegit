@@ -276,7 +276,7 @@ async fn git_config_set_or_unset_local(
     Ok(())
 }
 
-async fn list_remotes(repo_path: &str) -> Vec<(String, String)> {
+pub(crate) async fn list_remotes(repo_path: &str) -> Vec<(String, String)> {
     let names_out = run_git(repo_path, &["remote"]).await.unwrap_or_default();
     let mut list = Vec::new();
     for line in names_out.lines() {

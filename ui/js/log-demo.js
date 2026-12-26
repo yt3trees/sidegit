@@ -98,6 +98,21 @@
       ] }],
     };
   }
+  const check = (name, state) => ({ name, state });
+  const checksOf = (...items) => {
+    const n = (s) => items.filter((i) => i.state === s).length;
+    return { total: items.length, passed: n('passed'), failed: n('failed'), pending: n('pending'), partial: false, items };
+  };
+  const PR = (id, title, author, hoursAgo, source, head, extra) => ({
+    id, title, author, source, head, url: `https://example.com/demo/pull/${id}`, createdAt: new Date((NOW - hoursAgo * H) * 1000).toISOString(),
+    target: 'main', draft: false, fromFork: false, conflict: false, review: '', commits: 1, checks: checksOf(), ...extra,
+  });
+  // #42 は取得済みのブランチ、ほかの 2 件はまだ手元にない PR
+  const prs = [
+    PR(42, 'ログ画面を追加する', '佐藤', 3, 'feature/log-view', 'c03b2d4e10aa', { commits: 3, review: 'approved', checks: checksOf(check('ui-tests', 'passed'), check('rust-tests', 'passed'), check('build', 'passed')) }),
+    PR(41, 'ダークテーマの配色を見直す', '高橋', 6, 'feature/dark-theme', 'd41000000000', { commits: 2, review: 'waiting', checks: checksOf(check('ui-tests', 'passed'), check('rust-tests', 'passed'), check('build', 'pending')) }),
+    PR(38, 'README に英語版を追加', 'Jane Doe', 50, 'docs/english', 'd38000000000', { fromFork: true, draft: true, conflict: true, review: 'changes', checks: checksOf(check('ui-tests', 'failed'), check('build', 'passed')) }),
+  ];
   const newHash = () => Array.from({ length: 12 }, () => '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('');
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const fail = (msg) => Promise.reject(msg);
@@ -122,6 +137,16 @@
         const reach = new Set();
         starts.forEach((h) => ancestors(h).forEach((x) => reach.add(x)));
         return commits.filter((c) => reach.has(c.hash)).slice(0, a.limit || 400).map(plain);
+      }
+      case 'pr_list': {
+        await wait(150);
+        return { provider: 'github', remote: 'origin', total: prs.length, more: false, prs: JSON.parse(JSON.stringify(prs)) };
+      }
+      case 'pr_detail': {
+        await wait(150);
+        const pr = prs.find((p) => p.id === a.id);
+        const files = pr.id === 42 ? aggregate(range('main', pr.head)) : [{ path: pr.id === 41 ? 'ui/style.css' : 'README.en.md', status: pr.id === 41 ? 'M' : 'A', additions: 57, deletions: pr.id === 41 ? 14 : 0 }];
+        return { body: 'プレビュー用の PR の説明です。\nブランチを選んで履歴を見られるようにします。', files, filesTotal: files.length, commits: pr.commits, checks: pr.checks, notes: [] };
       }
       case 'lv_revision_files': {
         const to = a.to || headHash();
