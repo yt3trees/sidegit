@@ -678,9 +678,14 @@
     renderPrCard();
   }
 
-  // 確認した時点の各ブランチの先端を覚え、次からはそこから増えた分だけを出す
+  // 確認した時点の各ブランチの先端を覚え、次からはそこから増えた分を分けて出す。押し間違いに備えて1つ前も残す
   function markSeen() {
-    saveView({ mapSeen: { tips: [...new Set([state.head, ...state.refs.map((r) => r.target)])].filter(Boolean), at: Math.floor(Date.now() / 1000) } });
+    const last = loadView().mapSeen;
+    setSeen({ prev: last ? { tips: last.tips, at: last.at } : null, tips: [...new Set([state.head, ...state.refs.map((r) => r.target)])].filter(Boolean), at: Math.floor(Date.now() / 1000) });
+  }
+
+  function setSeen(mapSeen) {
+    saveView({ mapSeen });
     state.mapExpanded.clear();
     state.cardOpen = false;
     renderHistory();
@@ -853,6 +858,7 @@
     if (e.target.id === 'lvCardClose') return closeCard();
     if (e.target.id === 'lvPrRetry') return loadPrs(true);
     if (e.target.id === 'lvMapSeen') return markSeen();
+    if (e.target.id === 'lvMapUnseen') return setSeen(loadView().mapSeen?.prev || null);
     if (e.target.id === 'lvMapHistory') return setMode('history');
     const news = e.target.closest('[data-news]');
     if (news) {

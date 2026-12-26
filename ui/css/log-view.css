@@ -66,7 +66,8 @@ input.lv-input { width: 220px; }
 .lv-btn .codicon { width: 14px; height: 14px; }
 .lv-btn.busy { opacity: .6; pointer-events: none; }
 
-.lv-main { position: relative; display: grid; grid-template-columns: var(--lv-side-w, 240px) 1fr; min-height: 0; }
+/* 進捗表示は固定配置で行を占めないため、残りの高さを使う行を明示する */
+.lv-main { grid-row: 3; position: relative; display: grid; grid-template-columns: var(--lv-side-w, 240px) 1fr; min-height: 0; }
 
 /* ブランチ一覧 */
 .lv-side { border-right: 1px solid var(--border); overflow-y: auto; background: var(--surface); padding-bottom: 12px; }
@@ -305,6 +306,10 @@ body.lv-resizing { cursor: row-resize; user-select: none; }
 .lvm-card .lv-deleted { color: var(--red); }
 .lvm-card-files { margin: 4px -14px 0; max-height: 150px; overflow: auto; }
 .lvm-card-files .lv-file { padding: 3px 14px; }
+/* 確認済みのコミット: 流れは追えるように残し、新着より目立たせない */
+.lvm-seen::after { content: ''; flex: 1; height: 1px; background: var(--border); }
+.lvm-graph .done, :is(.lvm-news, .lvm-row).done > * { opacity: .5; }
+:is(.lvm-news, .lvm-row).done:is(:hover, .sel, :focus-within) > * { opacity: 1; }
 @keyframes lvm-fresh { from { opacity: 0; transform: translateY(-14px); background: var(--surface-active); } }
 :is(.lvm-row, .lvm-news).fresh { animation: lvm-fresh .45s ease-out var(--fresh-delay, 0ms); }
 @media (prefers-reduced-motion: reduce) { :is(.lvm-row, .lvm-news).fresh { animation: none; } }

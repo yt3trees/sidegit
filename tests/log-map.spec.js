@@ -102,23 +102,47 @@ test('表示中に増えたコミットを、折りたたんだ行でも開い�
   await expect(page.locator('.lvm-row.fresh')).toHaveCount(1);
 });
 
-test('確認済みにすると、次からは増えた分だけをリポジトリごとに出す', async ({ page, log }) => {
+test('確認済みにした行は薄く残し、増えた分と分けてリポジトリごとに出す', async ({ page, log }) => {
   await expect(page.locator('.lvm-since')).toContainText('直近 7 日の動き');
   await page.locator('#lvMapSeen').click();
-  await expect(page.locator('.lvm-news')).toHaveCount(0);
+  await expect(page.locator('.lvm-news:not(.done)')).toHaveCount(0);
   await expect(page.locator('.lvm-none')).toBeVisible();
+  await expect(page.locator('.lvm-since')).toContainText('0 コミット');
+  await expect(page.locator('.lvm-seen')).toContainText('ここまで確認済み');
+  await expect(news(page, 'seen:main')).toHaveClass(/done/);
+  // 確認済みの行も開いて中身を見られる
+  await expand(page, 'seen:main');
+  await row(page, '横スクロール').click();
+  await expect(card(page)).toContainText('1 ファイルを変更');
+  await page.keyboard.press('Escape');
   await expect(page.locator('#lvMapSeen')).toHaveCount(0);
   await expect(row(page, '未コミットの変更')).toBeVisible();
   await page.evaluate(() => window.SideGitLogDemo.invoke('ctx_cherry_pick', { hash: 'c11e40c9d8dd' }));
   await page.locator('#lvReload').click();
-  await expect(page.locator('.lvm-news')).toHaveCount(1);
+  await expect(page.locator('.lvm-news:not(.done)')).toHaveCount(1);
   await expect(news(page, 'main')).toContainText('1 コミット');
+  await expect(news(page, 'seen:main')).toBeVisible();
   await expect(page.locator('.lvm-since')).toContainText('前回の確認');
   await log.open('/beta');
   await expect(page.locator('.lvm-since')).toContainText('直近 7 日の動き');
   await log.open('/alpha');
   await expect(page.locator('.lvm-since')).toContainText('前回の確認');
-  await expect(page.locator('.lvm-news')).toHaveCount(1);
+  await expect(page.locator('.lvm-news:not(.done)')).toHaveCount(1);
+});
+
+test('確認済みを元に戻すと、1つ前の確認の時点に戻る', async ({ page, log }) => {
+  await page.locator('#lvMapSeen').click();
+  await page.evaluate(() => window.SideGitLogDemo.invoke('ctx_cherry_pick', { hash: 'c11e40c9d8dd' }));
+  await page.locator('#lvReload').click();
+  await expect(news(page, 'main')).toContainText('1 コミット');
+  await page.locator('#lvMapSeen').click();
+  await expect(news(page, 'main')).toHaveCount(0);
+  await page.locator('#lvMapUnseen').click();
+  await expect(news(page, 'main')).toContainText('1 コミット');
+  await page.locator('#lvMapUnseen').click();
+  await expect(page.locator('.lvm-since')).toContainText('直近 7 日の動き');
+  await expect(page.locator('.lvm-seen')).toHaveCount(0);
+  await expect(page.locator('.lvm-news.done')).toHaveCount(0);
 });
 
 test('マップに出ていないコミットへの移動と Ctrl+F は履歴で開く', async ({ page, log }) => {
@@ -134,4 +158,12 @@ test('マップに出ていないコミットへの移動と Ctrl+F は履歴で
   await page.keyboard.press('Control+f');
   await expect(page.locator('#lvModeHistory')).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('#lvSearch')).toBeFocused();
+});
+
+test('内容が少なくても、一覧とマップがウィンドウの下端まで届く', async ({ page, log }) => {
+  await page.setViewportSize({ width: 1280, height: 1200 });
+  const bottom = () => page.locator('.lv-main').evaluate(el => el.getBoundingClientRect().bottom);
+  await expect.poll(bottom).toBe(1200);
+  await page.locator('#lvModeHistory').click();
+  await expect.poll(bottom).toBe(1200);
 });

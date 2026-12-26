@@ -1,5 +1,6 @@
 // ログ画面の「マップ」: 今どこで止まっていて次に何をするかを見る画面。
 // 現在時刻の線の上に PR を要対応の順で、下に前回の確認から増えたコミットをブランチごとにまとめて並べる。
+// 確認済みのコミットも直近の分は薄く残し、流れを追えるようにする。
 // 過去のコミットを調べるのは「履歴」の役割なので、ここにはすべてを出さない。
 // ここでは配置の計算と HTML の組み立てだけを行い、読み込みや操作は log-view.js が受け持つ
 (function (global) {
@@ -18,7 +19,7 @@
   const NOTE_H = 30;
   const UPCOMING_LIMIT = 6;
   const DAY = 86400;
-  const FIRST_DAYS = 7; // まだ一度も確認していないリポジトリで新着とみなす日数
+  const RECENT_DAYS = 7; // 確認済みでも残す日数。一度も確認していないリポジトリでは新着とみなす日数
   const OPEN_LIMIT = 20; // 開いたブランチに並べるコミット数
 
   // PR を次に動くべき人・状態で分ける。上ほど先に手を付けるもの
@@ -94,7 +95,7 @@
    * Git はコミットの所属ブランチを記録しないため、最初の親をたどって推定する。
    * list: 子が親より先に並んだ履歴 (先頭に hash が 'WT' の未コミット行を含みうる)
    * prs: 開いている PR。null は PR を扱わない (対応するリモートがない・まだ読めていない)
-   * seen: 前回の確認 { tips: 各ブランチの先端, at: 秒 }。expanded: コミットを開いているブランチの key
+   * seen: 前回の確認 { tips: 各ブランチの先端, at: 秒 }。expanded: コミットを開いている行の key
    */
   function build({ list, refs, head, headBranch, truncated, showAll, prs = null, knowsMe = false, note = '', seen = null, expanded = new Set(), now = new Date() }) {
     const row = new Map(list.map((c, i) => [c.hash, i]));
@@ -211,26 +212,29 @@
     // 前回の確認から増えたコミットをブランチごとにまとめる。確認した先端が 1 つも残っていなければ日時で分ける
     const known = (seen?.tips || []).filter((h) => row.has(h));
     const seenSet = known.length ? reach(known) : null;
-    const since = seen ? seen.at : now.getTime() / 1000 - FIRST_DAYS * DAY;
+    const recent = now.getTime() / 1000 - RECENT_DAYS * DAY;
+    const since = seen ? seen.at : recent;
     const isNew = (h) => h !== 'WT' && (seenSet ? !seenSet.has(h) : at(h).timestamp > since);
-    const news = [];
-    for (const b of branches) {
-      b.key = b.ref || b.name || b.tip;
-      const commits = b.commits.filter(isNew);
-      if (commits.length) news.push({ b, commits, time: Math.max(...commits.map((h) => at(h).timestamp)) });
-    }
-    news.sort((a, b) => b.time - a.time);
+    const collect = (test, prefix) => branches.map((b) => ({ b, key: prefix + (b.ref || b.name || b.tip), commits: b.commits.filter(test) }))
+      .filter((g) => g.commits.length)
+      .map((g) => ({ ...g, time: Math.max(...g.commits.map((h) => at(h).timestamp)) }))
+      .sort((a, b) => b.time - a.time);
+    const news = collect(isNew, '');
+    const old = seen ? collect((h) => h !== 'WT' && !isNew(h) && at(h).timestamp > recent, 'seen:') : [];
     const lines = [];
     if (row.has('WT')) lines.push({ kind: 'commit', b: owner.get('WT'), hash: 'WT', h: ROW_H });
     lines.push({ kind: 'since', h: NOTE_H });
-    for (const { b, commits } of news) {
-      const open = expanded.has(b.key);
-      lines.push({ kind: 'news', b, commits, open, merged: !b.trunk && inTrunk.has(b.tip), h: ROW_H });
-      if (!open) continue;
-      for (const hash of commits.slice(0, OPEN_LIMIT)) lines.push({ kind: 'commit', b, hash, h: ROW_H });
+    const addGroup = ({ b, key, commits }, done) => {
+      const open = expanded.has(key);
+      lines.push({ kind: 'news', b, key, commits, open, done, merged: !b.trunk && inTrunk.has(b.tip), h: ROW_H });
+      if (!open) return;
+      for (const hash of commits.slice(0, OPEN_LIMIT)) lines.push({ kind: 'commit', b, hash, done, h: ROW_H });
       if (commits.length > OPEN_LIMIT) lines.push({ kind: 'more', b, count: commits.length - OPEN_LIMIT, h: NOTE_H });
-    }
-    if (!news.length) lines.push({ kind: 'none', h: ROW_H });
+    };
+    for (const g of news) addGroup(g, false);
+    if (!news.length) lines.push({ kind: 'none', h: NOTE_H });
+    if (seen) lines.push({ kind: 'seen', h: NOTE_H });
+    for (const g of old) addGroup(g, true);
     let downHeight = 0;
     for (const l of lines) { l.y = downHeight; downHeight += l.h; }
     const newCount = news.reduce((n, g) => n + g.commits.length, 0);
@@ -343,7 +347,7 @@
       const cx = x(b.lane);
       const cy = y(l);
       const c = m.at(l.kind === 'news' ? l.commits[0] : l.hash);
-      nodes += `<g ${off(b)}>`;
+      nodes += `<g ${off(b) || (l.done ? 'class="done"' : '')}>`;
       if (c.hash === 'WT') nodes += `<circle cx="${cx}" cy="${cy}" r="7" fill="var(--bg)" stroke="${b.color}" stroke-width="2" stroke-dasharray="3 2"/>`;
       else if (l.kind === 'commit' && c.parents.length > 1) nodes += `<circle cx="${cx}" cy="${cy}" r="8" fill="${b.color}" stroke="var(--bg)" stroke-width="2"/><path d="M${cx - 3.5} ${cy} l2.5 2.5 l4.5 -5" fill="none" stroke="#0d1117" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`;
       else if (l.kind === 'commit') nodes += `<circle cx="${cx}" cy="${cy}" r="4.5" fill="${b.color}" stroke="var(--bg)" stroke-width="2"/>`;
@@ -414,20 +418,24 @@
     for (const l of m.lines) {
       const { b } = l;
       if (l.kind === 'since') {
-        html += `<div class="lvm-note lvm-since"><b>${m.seen ? `前回の確認 (${dateTime(m.seen.at)}) からの動き` : `直近 ${FIRST_DAYS} 日の動き`}</b>
+        html += `<div class="lvm-note lvm-since"><b>${m.seen ? '前回の確認からの動き' : `直近 ${RECENT_DAYS} 日の動き`}</b>
           <span class="lvm-count">${m.newCount}${m.newPartial ? '+' : ''} コミット</span>
-          ${m.newCount ? '<button type="button" class="lv-chip" id="lvMapSeen" title="ここまでを確認済みにし、次からは増えた分だけを表示します">確認済みにする</button>' : ''}
+          ${m.newCount ? '<button type="button" class="lv-chip" id="lvMapSeen" title="ここまでに線を引き、次から増えた分と分けて表示します">確認済みにする</button>' : ''}
           <button type="button" class="lv-chip" id="lvMapHistory">すべての履歴を見る</button></div>`;
         continue;
       }
-      if (l.kind === 'none') { html += '<div class="lvm-note lvm-none">新しいコミットはありません</div>'; continue; }
+      if (l.kind === 'none') { html += '<div class="lvm-note lvm-none">新しい動きはありません</div>'; continue; }
+      if (l.kind === 'seen') {
+        html += `<div class="lvm-note lvm-seen"><span>ここまで確認済み (${dateTime(m.seen.at)})</span><button type="button" class="lv-chip" id="lvMapUnseen" title="1つ前の確認の時点に戻します">元に戻す</button></div>`;
+        continue;
+      }
       if (l.kind === 'more') { html += `<div class="lvm-note">ほかに ${l.count} 件あります。「すべての履歴を見る」で確認できます</div>`; continue; }
       if (l.kind === 'news') {
         const first = m.at(l.commits[0]);
         const authors = [...new Set(l.commits.map((h) => m.at(h).author))];
         const merges = b.trunk ? l.commits.filter((h) => m.at(h).parents.length > 1).length : 0;
         const unpushed = m.pushed ? l.commits.filter((h) => !m.pushed.has(h)).length : 0;
-        html += `<div class="lvm-news ${rowClass(first, l.commits)}" data-news="${esc(b.key)}"><div class="lvm-time">${timeLabel(first.timestamp, now)}</div>
+        html += `<div class="lvm-news ${l.done ? 'done' : ''} ${rowClass(first, l.commits)}" data-news="${esc(l.key)}"><div class="lvm-time">${timeLabel(first.timestamp, now)}</div>
           <div class="lvm-text"><div class="lvm-title">${chip(b)} <span class="subj">${esc(first.subject)}</span></div>
             <div class="lvm-sub"><span>${l.commits.length} コミット${merges ? ` (マージ ${merges})` : ''} · ${esc(authors.slice(0, 3).join('、'))}${authors.length > 3 ? ` ほか ${authors.length - 3} 人` : ''} · ${ago(first.timestamp, now)}</span></div></div>
           <div class="lvm-status">${unpushed ? `<span class="unpushed">↑ 未Push ${unpushed}</span>` : ''}${l.merged ? '<span>✓ マージ済み</span>' : ''}<button type="button" class="lvm-toggle" aria-expanded="${l.open}" aria-label="${esc(b.name || '名前の残っていないブランチ')} のコミットを${l.open ? '閉じる' : '開く'}">${l.open ? '▾' : '▸'}</button></div></div>`;
@@ -436,7 +444,7 @@
       const c = m.at(l.hash);
       const wt = c.hash === 'WT';
       const status = wt ? '編集中' : c.parents.length > 1 ? '✓ マージ' : m.pushed && !m.pushed.has(c.hash) ? '<span class="unpushed">↑ 未Push</span>' : '';
-      html += `<div class="lv-row lvm-row ${wt ? 'wt' : ''} ${rowClass(c)}" data-hash="${esc(c.hash)}"><div class="lvm-time">${wt ? '' : timeLabel(c.timestamp, now)}</div>
+      html += `<div class="lv-row lvm-row ${wt ? 'wt' : ''} ${l.done ? 'done' : ''} ${rowClass(c)}" data-hash="${esc(c.hash)}"><div class="lvm-time">${wt ? '' : timeLabel(c.timestamp, now)}</div>
         <div class="lvm-text"><div class="lvm-title">${(m.badges.get(c.hash) || []).map(badge).join('')}<span class="subj">${esc(c.subject)}</span></div>
           <div class="lvm-sub">${wt ? chip(b) : `<span>${esc(c.author)} · ${ago(c.timestamp, now)}</span>`}</div></div>
         <div class="lvm-status">${status}</div></div>`;
