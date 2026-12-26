@@ -13,8 +13,8 @@ use tokio::process::Command;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const LIST_LIMIT: usize = 50;
-/// 一覧でチェック結果まで取る件数。Azure DevOps は PR ごとに問い合わせが要るため、マップに最初に出る分だけにする
-const AZURE_CHECKS_LIMIT: usize = 6;
+/// 一覧でチェック結果まで取る件数。Azure DevOps は PR ごとに問い合わせが要るため、新しいものに限る
+const AZURE_CHECKS_LIMIT: usize = 15;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Host {
@@ -62,6 +62,18 @@ pub struct Pr {
     pub commits: Option<u32>,
     /// None は未取得、total が 0 ならチェックなし
     pub checks: Option<PrChecks>,
+    /// 自分が作成した PR
+    pub mine: bool,
+    /// 自分にレビューが依頼されていて、まだ応じていない
+    pub review_requested: bool,
+    /// "blocked" (マージ条件を満たしていない) | "behind" (マージ先の取り込みが必要) | ""
+    pub merge_state: String,
+    /// "open" | "merged" | "closed"
+    pub state: String,
+    /// マージまたはクローズした日時 (ISO 8601)。開いていれば空
+    pub closed_at: String,
+    /// マージでできたコミット。開いている間はサービスが作る仮のコミットのことがある
+    pub merge_commit: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -70,6 +82,8 @@ pub struct PrList {
     /// "github" | "azure" | "" (対応するリモートがない)
     pub provider: String,
     pub remote: String,
+    /// 自分が誰かを判別できたか。できなければ「自分の PR」の区別はつかない
+    pub knows_me: bool,
     pub total: u32,
     /// total より多くある可能性がある
     pub more: bool,
@@ -79,6 +93,7 @@ pub struct PrList {
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrDetail {
+    pub pr: Pr,
     pub body: String,
     pub files: Vec<LvFile>,
     pub files_total: u32,
@@ -251,7 +266,8 @@ fn read_response(status: &str, body: &str, signed_in: bool) -> Result<Value, Str
     let json: Option<Value> = serde_json::from_str(body).ok();
     let message = json.as_ref().and_then(|j| j["message"].as_str()).unwrap_or_default();
     match (status, json.is_some()) {
-        ("200", true) => Ok(json.unwrap_or_default()),
+        // 検索の POST は成功時に 201 を返す
+        ("200" | "201", true) => Ok(json.unwrap_or_default()),
         // Azure DevOps は未認証のとき 203 や 302 でサインイン画面を返す
         ("200" | "203" | "302" | "401", _) => Err(if signed_in {
             "保存済みの資格情報では PR を読み取れません。リポジトリ設定で認証をリセットし、Fetch でサインインし直してください".into()
@@ -324,8 +340,16 @@ fn github_checks(commits: &Value) -> PrChecks {
     checks
 }
 
-fn github_pr(v: &Value) -> Pr {
+fn github_pr(v: &Value, me: &str) -> Pr {
     Pr {
+        mine: v["viewerDidAuthor"] == true,
+        review_requested: !me.is_empty() && list(&v["reviewRequests"]["nodes"]).iter().any(|r| r["requestedReviewer"]["login"] == me),
+        merge_state: match v["mergeStateStatus"].as_str() {
+            Some("BLOCKED") => "blocked",
+            Some("BEHIND") => "behind",
+            _ => "",
+        }
+        .into(),
         id: v["number"].as_u64().unwrap_or(0),
         title: text(&v["title"]),
         url: text(&v["url"]),
@@ -347,13 +371,23 @@ fn github_pr(v: &Value) -> Pr {
         .into(),
         commits: number(&v["commits"]["totalCount"]),
         checks: Some(github_checks(&v["commits"])),
+        state: match v["state"].as_str() {
+            Some("MERGED") => "merged",
+            Some("CLOSED") => "closed",
+            _ => "open",
+        }
+        .into(),
+        closed_at: text(&v["closedAt"]),
+        merge_commit: text(&v["mergeCommit"]["oid"]),
     }
 }
 
 fn github_data(v: Value) -> Result<Value, String> {
     let repo = &v["data"]["repository"];
     if repo.is_object() {
-        return Ok(repo.clone());
+        let mut repo = repo.clone();
+        repo["viewer"] = v["data"]["viewer"]["login"].clone();
+        return Ok(repo);
     }
     let error = &v["errors"][0];
     Err(if error["type"] == "NOT_FOUND" {
@@ -363,7 +397,7 @@ fn github_data(v: Value) -> Result<Value, String> {
     })
 }
 
-fn azure_pr(v: &Value, base: &str, project: &str, repo: &str) -> Pr {
+fn azure_pr(v: &Value, base: &str, project: &str, repo: &str, me: &str) -> Pr {
     let id = v["pullRequestId"].as_u64().unwrap_or(0);
     let branch = |k: &str| v[k].as_str().unwrap_or_default().trim_start_matches("refs/heads/").to_string();
     // 10 承認 / 5 提案付きで承認 / 0 未投票 / -5 作成者待ち / -10 却下
@@ -394,11 +428,23 @@ fn azure_pr(v: &Value, base: &str, project: &str, repo: &str) -> Pr {
         review: review.into(),
         commits: None,
         checks: None,
+        mine: !me.is_empty() && v["createdBy"]["id"] == me,
+        review_requested: !me.is_empty() && reviewers.iter().any(|r| r["id"] == me && r["vote"].as_i64().unwrap_or(0) == 0),
+        merge_state: String::new(),
+        state: match v["status"].as_str() {
+            Some("completed") => "merged",
+            Some("abandoned") => "closed",
+            _ => "open",
+        }
+        .into(),
+        closed_at: text(&v["closedDate"]),
+        merge_commit: text(&v["lastMergeCommit"]["commitId"]),
     }
 }
 
 /// ポリシーの評価 (ビルドなど) と、外部サービスが付けた状態をまとめる
-fn azure_checks(policies: &Value, statuses: &Value) -> PrChecks {
+/// 戻り値の bool は、レビューの人数や必須担当者の条件を満たしていないか
+fn azure_checks(policies: &Value, statuses: &Value) -> (PrChecks, bool) {
     // レビュー担当の人数・必須担当者は「レビュー」として別に出し、外部状態のポリシーは statuses と重なるため除く
     const SKIP: [&str; 3] = [
         "fa4e907d-c16b-4a4c-9dfa-4906e5d171dd",
@@ -406,10 +452,13 @@ fn azure_checks(policies: &Value, statuses: &Value) -> PrChecks {
         "cbdc66da-9728-4af8-aada-9a5a32e4a226",
     ];
     let mut items = Vec::new();
+    let mut blocked = false;
     for p in list(&policies["value"]) {
         let conf = &p["configuration"];
         let kind = conf["type"]["id"].as_str().unwrap_or_default().to_ascii_lowercase();
         if SKIP.contains(&kind.as_str()) || conf["isEnabled"] == false {
+            let waiting = matches!(p["status"].as_str(), Some("queued" | "running" | "rejected" | "broken"));
+            blocked |= waiting && conf["isEnabled"] != false && conf["isBlocking"] != false;
             continue;
         }
         let state = match p["status"].as_str().unwrap_or_default() {
@@ -443,7 +492,7 @@ fn azure_checks(policies: &Value, statuses: &Value) -> PrChecks {
         };
         items.push(PrCheck { name, state: state.into() });
     }
-    count_checks(items)
+    (count_checks(items), blocked)
 }
 
 fn azure_files(v: &Value) -> Vec<LvFile> {
@@ -469,18 +518,22 @@ fn azure_files(v: &Value) -> Vec<LvFile> {
 
 // ---------------------------------------------------------------- 取得
 
-const GITHUB_LIST: &str = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequests(states:OPEN,first:$n,orderBy:{field:CREATED_AT,direction:DESC}){totalCount nodes{number title url isDraft createdAt isCrossRepository headRefName headRefOid baseRefName mergeable reviewDecision author{login} commits(last:1){totalCount nodes{commit{statusCheckRollup{state contexts(first:50){totalCount nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}}}}}";
-const GITHUB_DETAIL: &str = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){body files(first:100){totalCount nodes{path additions deletions changeType}} commits(last:1){totalCount nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}}}}";
+const GITHUB_LIST: &str = "query($o:String!,$r:String!,$n:Int!){viewer{login} repository(owner:$o,name:$r){pullRequests(states:OPEN,first:$n,orderBy:{field:CREATED_AT,direction:DESC}){totalCount nodes{viewerDidAuthor mergeStateStatus reviewRequests(first:20){nodes{requestedReviewer{... on User{login}}}} number title url isDraft createdAt isCrossRepository headRefName headRefOid baseRefName mergeable reviewDecision author{login} commits(last:1){totalCount nodes{commit{statusCheckRollup{state contexts(first:50){totalCount nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}}}}}";
+const GITHUB_DETAIL: &str = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){number title url isDraft createdAt closedAt state mergeCommit{oid} isCrossRepository headRefName headRefOid baseRefName mergeable reviewDecision author{login} body files(first:100){totalCount nodes{path additions deletions changeType}} commits(last:1){totalCount nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}}}}";
+const GITHUB_BY_COMMIT: &str = "query($o:String!,$r:String!,$h:GitObjectID!){repository(owner:$o,name:$r){object(oid:$h){... on Commit{associatedPullRequests(first:10){nodes{number mergeCommit{oid}}}}}}}";
 
-async fn github_query(owner: &str, repo: &str, n: u64, query: &str, cred: Option<&Credential>) -> Result<Value, String> {
+async fn github_query(owner: &str, repo: &str, vars: Value, query: &str, cred: Option<&Credential>) -> Result<Value, String> {
     let Some(cred) = cred else {
         return Err("GitHub の資格情報が見つかりません。Fetch などでサインインしてから再試行してください".into());
     };
-    let body = json!({ "query": query, "variables": { "o": owner, "r": repo, "n": n } }).to_string();
+    let mut vars = vars;
+    vars["o"] = owner.into();
+    vars["r"] = repo.into();
+    let body = json!({ "query": query, "variables": vars }).to_string();
     github_data(request("https://api.github.com/graphql", Some(&bearer(&cred.password)), Some(&body)).await?)
 }
 
-async fn azure_pr_checks(api: String, project_url: String, project_id: String, id: u64, auth: Option<String>) -> Option<PrChecks> {
+async fn azure_pr_checks(api: String, project_url: String, project_id: String, id: u64, auth: Option<String>) -> Option<(PrChecks, bool)> {
     let artifact = format!("vstfs%3A%2F%2F%2FCodeReview%2FCodeReviewId%2F{project_id}%2F{id}");
     let policy_url = format!("{project_url}/_apis/policy/evaluations?artifactId={artifact}&api-version=7.1-preview.1");
     let status_url = format!("{api}/pullRequests/{id}/statuses?api-version=7.1");
@@ -490,26 +543,38 @@ async fn azure_pr_checks(api: String, project_url: String, project_id: String, i
     Some(azure_checks(&policies, &statuses))
 }
 
+/// サインインしている利用者の ID。わからなければ空
+async fn azure_me(base: &str, auth: Option<&str>) -> String {
+    let found = request(&format!("{base}/_apis/connectionData?api-version=7.1-preview.1"), auth, None).await.unwrap_or_default();
+    let user = &found["authenticatedUser"];
+    if user["providerDisplayName"] == "Anonymous" {
+        return String::new();
+    }
+    text(&user["id"])
+}
+
 /// 開いている PR の一覧。対応するリモートがなければ provider を空にして返す
 #[tauri::command]
 pub async fn pr_list(repo_path: String) -> Result<PrList, String> {
     let Some((remote, url, host)) = find_host(&repo_path).await else {
-        return Ok(PrList { provider: String::new(), remote: String::new(), total: 0, more: false, prs: Vec::new() });
+        return Ok(PrList { provider: String::new(), remote: String::new(), knows_me: false, total: 0, more: false, prs: Vec::new() });
     };
     let cred = credential(&repo_path, &url, &host).await;
     match host {
         Host::GitHub { owner, repo } => {
-            let data = github_query(&owner, &repo, LIST_LIMIT as u64, GITHUB_LIST, cred.as_ref()).await?;
+            let data = github_query(&owner, &repo, json!({ "n": LIST_LIMIT }), GITHUB_LIST, cred.as_ref()).await?;
             let found = &data["pullRequests"];
-            let prs: Vec<Pr> = list(&found["nodes"]).iter().filter(|v| v.is_object()).map(github_pr).collect();
-            Ok(PrList { provider: "github".into(), remote, total: number(&found["totalCount"]).unwrap_or(prs.len() as u32), more: false, prs })
+            let me = text(&data["viewer"]);
+            let prs: Vec<Pr> = list(&found["nodes"]).iter().filter(|v| v.is_object()).map(|v| github_pr(v, &me)).collect();
+            Ok(PrList { provider: "github".into(), remote, knows_me: !me.is_empty(), total: number(&found["totalCount"]).unwrap_or(prs.len() as u32), more: false, prs })
         }
         Host::Azure { base, project, repo } => {
             let auth = cred.as_ref().map(azure_auth);
             let api = format!("{base}/{project}/_apis/git/repositories/{repo}");
             let found = request(&format!("{api}/pullrequests?searchCriteria.status=active&$top={LIST_LIMIT}&api-version=7.1"), auth.as_deref(), None).await?;
             let values = list(&found["value"]);
-            let mut prs: Vec<Pr> = values.iter().map(|v| azure_pr(v, &base, &project, &repo)).collect();
+            let me = if values.is_empty() || auth.is_none() { String::new() } else { azure_me(&base, auth.as_deref()).await };
+            let mut prs: Vec<Pr> = values.iter().map(|v| azure_pr(v, &base, &project, &repo, &me)).collect();
             let mut jobs = tokio::task::JoinSet::new();
             for (i, v) in values.iter().enumerate().take(AZURE_CHECKS_LIMIT) {
                 let project_id = text(&v["repository"]["project"]["id"]);
@@ -517,11 +582,12 @@ pub async fn pr_list(repo_path: String) -> Result<PrList, String> {
                 jobs.spawn(async move { (i, job.await) });
             }
             while let Some(done) = jobs.join_next().await {
-                if let Ok((i, checks)) = done {
-                    prs[i].checks = checks;
+                if let Ok((i, Some((checks, blocked)))) = done {
+                    prs[i].checks = Some(checks);
+                    prs[i].merge_state = if blocked { "blocked" } else { "" }.into();
                 }
             }
-            Ok(PrList { provider: "azure".into(), remote, total: prs.len() as u32, more: prs.len() >= LIST_LIMIT, prs })
+            Ok(PrList { provider: "azure".into(), remote, knows_me: !me.is_empty(), total: prs.len() as u32, more: prs.len() >= LIST_LIMIT, prs })
         }
     }
 }
@@ -533,9 +599,56 @@ pub async fn pr_detail(repo_path: String, id: u64) -> Result<PrDetail, String> {
         return Err("PR に対応したリモートがありません".into());
     };
     let cred = credential(&repo_path, &url, &host).await;
+    read_detail(&repo_path, host, cred, id).await
+}
+
+/// そのコミットをマージ (スカッシュを含む) で作った PR。該当がなければ None
+#[tauri::command]
+pub async fn pr_for_commit(repo_path: String, hash: String) -> Result<Option<PrDetail>, String> {
+    if !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("コミットハッシュが不正です".into());
+    }
+    let Some((_, url, host)) = find_host(&repo_path).await else {
+        return Ok(None);
+    };
+    let cred = credential(&repo_path, &url, &host).await;
+    let id = match &host {
+        Host::GitHub { owner, repo } => {
+            github_merged_by(&github_query(owner, repo, json!({ "h": hash }), GITHUB_BY_COMMIT, cred.as_ref()).await?, &hash)
+        }
+        Host::Azure { base, project, repo } => {
+            let auth = cred.as_ref().map(azure_auth);
+            let query = json!({ "queries": [{ "type": "lastMergeCommit", "items": [hash] }] }).to_string();
+            let url = format!("{base}/{project}/_apis/git/repositories/{repo}/pullrequestquery?api-version=7.1");
+            azure_merged_by(&request(&url, auth.as_deref(), Some(&query)).await?, &hash)
+        }
+    };
+    match id {
+        Some(id) => read_detail(&repo_path, host, cred, id).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// PR の途中のコミットにも PR は紐づくため、マージでできたコミットが一致するものだけを選ぶ
+fn github_merged_by(repository: &Value, hash: &str) -> Option<u64> {
+    list(&repository["object"]["associatedPullRequests"]["nodes"])
+        .iter()
+        .find(|p| p["mergeCommit"]["oid"] == hash)
+        .and_then(|p| p["number"].as_u64())
+}
+
+fn azure_merged_by(found: &Value, hash: &str) -> Option<u64> {
+    list(&found["results"])
+        .iter()
+        .flat_map(|r| list(&r[hash]))
+        .find(|p| p["status"] == "completed")
+        .and_then(|p| p["pullRequestId"].as_u64())
+}
+
+async fn read_detail(repo_path: &str, host: Host, cred: Option<Credential>, id: u64) -> Result<PrDetail, String> {
     match host {
         Host::GitHub { owner, repo } => {
-            let data = github_query(&owner, &repo, id, GITHUB_DETAIL, cred.as_ref()).await?;
+            let data = github_query(&owner, &repo, json!({ "n": id }), GITHUB_DETAIL, cred.as_ref()).await?;
             let pr = &data["pullRequest"];
             if !pr.is_object() {
                 return Err("PR が見つかりません".into());
@@ -557,6 +670,7 @@ pub async fn pr_detail(repo_path: String, id: u64) -> Result<PrDetail, String> {
                 })
                 .collect();
             Ok(PrDetail {
+                pr: github_pr(pr, ""),
                 body: text(&pr["body"]),
                 files_total: number(&pr["files"]["totalCount"]).unwrap_or(files.len() as u32),
                 files,
@@ -571,8 +685,8 @@ pub async fn pr_detail(repo_path: String, id: u64) -> Result<PrDetail, String> {
             let pr_url = format!("{api}/pullRequests/{id}");
             // 一覧の説明文は途中で切れるため、1 件取得のほうを使う
             let pr = request(&format!("{api}/pullrequests/{id}?api-version=7.1"), auth.as_deref(), None).await?;
-            let mut detail = PrDetail { body: text(&pr["description"]), ..Default::default() };
-            match azure_changes(&repo_path, &pr_url, auth.as_deref()).await {
+            let mut detail = PrDetail { pr: azure_pr(&pr, &base, &project, &repo, ""), body: text(&pr["description"]), ..Default::default() };
+            match azure_changes(repo_path, &pr_url, auth.as_deref()).await {
                 Ok((files, counted)) => {
                     detail.files_total = files.len() as u32;
                     detail.files = files;
@@ -587,7 +701,7 @@ pub async fn pr_detail(repo_path: String, id: u64) -> Result<PrDetail, String> {
                 Err(e) => detail.notes.push(format!("コミット数: {e}")),
             }
             let project_id = text(&pr["repository"]["project"]["id"]);
-            detail.checks = azure_pr_checks(api, format!("{base}/{project}"), project_id, id, auth).await;
+            detail.checks = azure_pr_checks(api, format!("{base}/{project}"), project_id, id, auth).await.map(|(checks, _)| checks);
             Ok(detail)
         }
     }
@@ -672,24 +786,29 @@ mod tests {
                 run("COMPLETED", json!("SUCCESS")), run("COMPLETED", json!("SKIPPED")), run("IN_PROGRESS", Value::Null), run("COMPLETED", json!("TIMED_OUT")),
                 {"__typename": "StatusContext", "context": "ci", "state": "SUCCESS"}]}}}}]}
         });
-        let pr = github_pr(&v);
+        v["viewerDidAuthor"] = json!(true);
+        v["mergeStateStatus"] = json!("BEHIND");
+        v["reviewRequests"] = json!({"nodes": [{"requestedReviewer": {}}, {"requestedReviewer": {"login": "me"}}]});
+        let pr = github_pr(&v, "me");
+        assert_eq!((pr.mine, pr.review_requested, pr.merge_state.as_str()), (true, true, "behind"));
+        assert!(!github_pr(&v, "other").review_requested && !github_pr(&v, "").review_requested);
         let c = pr.checks.unwrap();
         assert_eq!((c.total, c.passed, c.failed, c.pending, c.partial), (4, 2, 1, 1, false));
         assert_eq!((pr.author.as_str(), pr.review.as_str(), pr.conflict, pr.commits), ("ghost", "changes", true, Some(3)));
         // 途中までしか読めず、読めた範囲は成功だけの場合
         v["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"] = json!({"totalCount": 80, "nodes": [run("COMPLETED", json!("SUCCESS"))]});
-        let c = github_pr(&v).checks.unwrap();
+        let c = github_pr(&v, "").checks.unwrap();
         assert_eq!((c.failed, c.partial), (1, true));
         v["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = Value::Null;
-        assert_eq!(github_pr(&v).checks.unwrap().total, 0);
+        assert_eq!(github_pr(&v, "").checks.unwrap().total, 0);
     }
 
     #[test]
     fn reads_azure_prs_checks_and_files() {
         let pr = |reviewers: Value| {
             azure_pr(
-                &json!({"pullRequestId": 5, "title": "t", "sourceRefName": "refs/heads/feature/a", "targetRefName": "refs/heads/main", "mergeStatus": "conflicts", "reviewers": reviewers}),
-                "https://dev.azure.com/o", "p", "r",
+                &json!({"pullRequestId": 5, "title": "t", "sourceRefName": "refs/heads/feature/a", "targetRefName": "refs/heads/main", "mergeStatus": "conflicts", "createdBy": {"id": "u1"}, "reviewers": reviewers}),
+                "https://dev.azure.com/o", "p", "r", "u1",
             )
         };
         let p = pr(json!([{"vote": 10}, {"vote": 0, "isRequired": true}]));
@@ -698,18 +817,38 @@ mod tests {
         assert_eq!(pr(json!([{"vote": 10}, {"vote": 0}])).review, "approved");
         assert_eq!(pr(json!([{"vote": 10}, {"vote": -5}])).review, "changes");
         assert_eq!(pr(json!([])).review, "");
+        assert!(pr(json!([])).mine);
+        assert!(pr(json!([{"id": "u1", "vote": 0}])).review_requested);
+        assert!(!pr(json!([{"id": "u1", "vote": 5}, {"id": "u2", "vote": 0}])).review_requested);
 
         let policy = |id: &str, status: &str| json!({"status": status, "configuration": {"isEnabled": true, "type": {"id": id, "displayName": "Build"}, "settings": {"displayName": "CI"}}});
-        let c = azure_checks(
+        let (c, blocked) = azure_checks(
             &json!({"value": [policy("0609b952-1397-4640-95ec-e00a01b2c241", "approved"), policy("x", "running"), policy("x", "notApplicable"), policy("fa4e907d-c16b-4a4c-9dfa-4906e5d171dd", "rejected")]}),
             &json!({"value": [{"id": 1, "state": "failed", "context": {"genre": "g", "name": "n"}}, {"id": 2, "state": "succeeded", "context": {"genre": "g", "name": "n"}}]}),
         );
         assert_eq!((c.total, c.passed, c.failed, c.pending), (3, 2, 0, 1));
+        assert!(blocked, "レビューの人数が足りない");
 
         let files = azure_files(&json!({"changeEntries": [
             {"changeType": "add", "item": {"path": "/a.txt"}}, {"changeType": "edit, rename", "item": {"path": "/b.txt"}},
             {"changeType": "delete", "item": {}, "originalPath": "/c.txt"}, {"changeType": "edit", "item": {"path": "/d", "isFolder": true}}]}));
         assert_eq!(files.iter().map(|f| (f.path.as_str(), f.status.as_str())).collect::<Vec<_>>(), [("a.txt", "A"), ("b.txt", "R"), ("c.txt", "D")]);
+    }
+
+    #[test]
+    fn finds_the_pr_that_created_a_commit() {
+        let repo = json!({"object": {"associatedPullRequests": {"nodes": [{"number": 3, "mergeCommit": {"oid": "bbb"}}, {"number": 4, "mergeCommit": null}, {"number": 5, "mergeCommit": {"oid": "aaa"}}]}}});
+        assert_eq!(github_merged_by(&repo, "aaa"), Some(5));
+        assert_eq!(github_merged_by(&repo, "ccc"), None);
+        assert_eq!(github_merged_by(&json!({"object": null}), "aaa"), None);
+        // 開いている PR の仮のマージコミットは対象にしない
+        let found = json!({"results": [{"aaa": [{"pullRequestId": 1, "status": "active"}, {"pullRequestId": 2, "status": "completed"}]}]});
+        assert_eq!(azure_merged_by(&found, "aaa"), Some(2));
+        assert_eq!(azure_merged_by(&json!({"results": [{}]}), "aaa"), None);
+        assert!(read_response("201", "{}", false).is_ok());
+        let merged = github_pr(&json!({"state": "MERGED", "closedAt": "t", "mergeCommit": {"oid": "aaa"}}), "");
+        assert_eq!((merged.state.as_str(), merged.closed_at.as_str(), merged.merge_commit.as_str()), ("merged", "t", "aaa"));
+        assert_eq!(azure_pr(&json!({"status": "completed"}), "", "", "", "").state, "merged");
     }
 
     /// 実際のサービスへの接続確認。SIDEGIT_PR_REPO にリポジトリのパスを入れ、--ignored を付けて手動で実行する
@@ -718,8 +857,13 @@ mod tests {
     fn reads_a_real_service() {
         let repo = std::env::var("SIDEGIT_PR_REPO").expect("SIDEGIT_PR_REPO");
         tokio::runtime::Runtime::new().unwrap().block_on(async {
+            if let Ok(hash) = std::env::var("SIDEGIT_PR_COMMIT") {
+                let d = pr_for_commit(repo.clone(), hash).await.unwrap().expect("PR");
+                println!("merged #{} {} {} {} body={} files={} checks={:?} notes={:?}", d.pr.id, d.pr.title, d.pr.state, d.pr.closed_at, d.body.len(), d.files.len(), d.checks.map(|c| (c.passed, c.failed, c.pending)), d.notes);
+                return;
+            }
             let found = pr_list(repo.clone()).await.unwrap();
-            println!("{} total={} more={}", found.provider, found.total, found.more);
+            println!("{} total={} more={} knows_me={}", found.provider, found.total, found.more, found.knows_me);
             for p in found.prs.iter().take(3) {
                 let c = p.checks.as_ref().map(|c| (c.passed, c.failed, c.pending, c.total));
                 println!("#{} {} [{} -> {}] review={:?} checks={c:?} {}", p.id, p.title, p.source, p.target, p.review, p.url);

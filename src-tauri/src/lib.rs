@@ -1895,6 +1895,7 @@ pub fn run() {
             ext_logview::lv_push_branch,
             ext_pr::pr_list,
             ext_pr::pr_detail,
+            ext_pr::pr_for_commit,
             ext_repo_settings::repo_get_settings,
             ext_repo_settings::repo_save_settings,
             ext_repo_settings::repo_clear_credential,

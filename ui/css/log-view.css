@@ -251,13 +251,13 @@ body.lv-resizing { cursor: row-resize; user-select: none; }
 .lv-toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); max-width: min(640px, calc(100vw - 40px)); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px 14px; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); z-index: 70; font-size: 12px; white-space: pre-wrap; word-break: break-word; user-select: text; }
 .lv-toast.error { border-color: rgba(248, 81, 73, .6); color: #ffa198; }
 
-/* マップ: 現在時刻の線の上に未統合のブランチ、下にコミットを並べる。行の高さは log-map.js の値と揃える */
+/* マップ: 現在時刻の線の上に要対応の順の PR、下に新着のコミットを並べる。行の高さは log-map.js の値と揃える */
 .lv-map { grid-template-rows: minmax(0, 1fr); }
 .lv-map.with-revision { grid-template-rows: minmax(0, 1fr) 5px var(--lv-detail-h, 240px); }
 .lv-map:not(.with-revision) > :is(.lv-splitter, .lv-detail), .lv-map .lv-thead { display: none; }
 .lvm-graph { position: absolute; left: 0; top: 0; z-index: 1; pointer-events: none; }
 .lvm-graph text { fill: #fff; font-family: var(--font-ui); font-weight: 600; }
-.lvm-head, .lvm-up, .lv-row.lvm-row { display: grid; grid-template-columns: var(--lvm-graph-w, 130px) minmax(0, 1fr) auto; align-items: center; }
+.lvm-head, .lvm-up, .lvm-news, .lv-row.lvm-row { display: grid; grid-template-columns: var(--lvm-graph-w, 130px) minmax(0, 1fr) auto; align-items: center; }
 .lvm-head { height: 44px; }
 .lvm-head h3 { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; white-space: nowrap; min-width: 0; }
 .lvm-trunk {
@@ -306,11 +306,11 @@ body.lv-resizing { cursor: row-resize; user-select: none; }
 .lvm-card-files { margin: 4px -14px 0; max-height: 150px; overflow: auto; }
 .lvm-card-files .lv-file { padding: 3px 14px; }
 @keyframes lvm-fresh { from { opacity: 0; transform: translateY(-14px); background: var(--surface-active); } }
-.lvm-row.fresh { animation: lvm-fresh .45s ease-out var(--fresh-delay, 0ms); }
-@media (prefers-reduced-motion: reduce) { .lvm-row.fresh { animation: none; } }
+:is(.lvm-row, .lvm-news).fresh { animation: lvm-fresh .45s ease-out var(--fresh-delay, 0ms); }
+@media (prefers-reduced-motion: reduce) { :is(.lvm-row, .lvm-news).fresh { animation: none; } }
 
 /* マップの PR */
-.lvm-graph .off, .pr-open > :is(.lv-row, .lvm-up) { opacity: .25; }
+.lvm-graph .off, .pr-open > :is(.lv-row, .lvm-up, .lvm-news, .lvm-section) { opacity: .25; }
 .lvm-note { position: relative; height: 30px; padding: 0 16px 0 var(--lvm-graph-w); display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted); white-space: nowrap; }
 .lvm-note > span:not(.lvm-count) { overflow: hidden; text-overflow: ellipsis; }
 .lvm-note .lv-chip { flex: none; }
@@ -327,5 +327,23 @@ body.lv-resizing { cursor: row-resize; user-select: none; }
 .lvm-pr-card .lvm-card-files { margin-top: 10px; padding: 4px 0; max-height: 190px; border-block: 1px solid var(--border-subtle); }
 .lvm-bar { width: var(--w); height: 4px; flex: none; border-radius: 2px; background: linear-gradient(90deg, var(--green) var(--a), var(--red) var(--a)); }
 .lvm-pr-card dl { display: grid; grid-template-columns: 70px 1fr 70px 1fr; gap: 6px 10px; margin-top: 10px; font-size: 12px; }
+.lvm-card .merged { color: var(--purple); }
+.lvm-pr-note { margin-left: 12px; color: var(--text-dim); overflow-wrap: anywhere; }
 .lvm-pr-card dt { color: var(--text-dim); }
 .lvm-pr-card ul { margin-top: 8px; max-height: 90px; overflow: auto; list-style: none; font-size: 12px; line-height: 1.7; color: var(--text-muted); }
+
+/* 要対応の区分と、ブランチごとの新着 */
+.lvm-section { align-items: end; padding-bottom: 4px; }
+.lvm-section.act b { color: var(--text); }
+.lvm-count.act { color: var(--amber); background: rgba(210, 153, 34, .14); }
+.lvm-next { min-width: 150px; text-align: right; color: var(--text-muted); }
+.lvm-next.review, .lvm-next.fix { color: var(--amber); font-weight: 600; }
+.lvm-next.merge { color: var(--green); font-weight: 600; }
+.lvm-since b { color: var(--text); }
+.lvm-none { height: 46px; }
+.lvm-news { position: relative; height: 46px; cursor: pointer; }
+.lvm-news:hover { background: var(--surface-hover); }
+.lvm-news .lvm-chip { display: inline-block; vertical-align: -4px; font-weight: 400; margin-right: 4px; }
+.lvm-news .lvm-status { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
+.lvm-toggle { width: 26px; height: 26px; border: 0; border-radius: 6px; font: inherit; font-size: 20px; line-height: 1; color: var(--text-muted); background: none; cursor: pointer; }
+.lvm-toggle:hover { background: var(--surface-active); }

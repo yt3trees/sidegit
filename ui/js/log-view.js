@@ -53,9 +53,12 @@
     author: '',
     mode: 'history', // 'history' | 'map' | 'compare'
     dateOrder: false, // 最後に要求した履歴の並び (マップは新しい順)
+    mapExpanded: new Set(), // マップでコミットを開いているブランチ
+    scrollAfterLoad: false, // 並びを読み直した後に、選んだ行まで移動する
     mapAll: false, // マップで未統合のブランチをすべて並べる
     cardOpen: false, // マップでコミットのカードを開いている
     pr: { status: 'idle', data: null, error: '', at: 0 }, // マップの PR 一覧
+    mapMerges: new Set(), // PR のマージでできた可能性があるコミット
     prOpen: null, // カードを開いている PR の番号
     base: '',
     compare: '',
@@ -268,7 +271,8 @@
     else if (!valid(state.selected)) state.selected = valid('WT') ? 'WT' : valid(state.head) ? state.head : state.commits[0]?.hash || null;
     if (!state.base || (!refByName(state.base) && !isHash(state.base))) state.base = state.headBranch || '';
     renderAll();
-    if (select) scrollToSelected();
+    if (select || state.scrollAfterLoad) scrollToSelected();
+    state.scrollAfterLoad = false;
     loadPrs();
     if (state.mode === 'compare') loadCompare();
   }
@@ -309,7 +313,7 @@
   }
 
   function showRefHistory(refname) {
-    if (state.mode === 'compare') setMode('history');
+    if (state.mode !== 'history') setMode('history');
     closeDiff();
     state.focusRef = refname;
     state.limit = PAGE;
@@ -574,42 +578,48 @@
     renderHistory();
   }
 
+  /** fileKey: ファイルを押したときに開く差分の種類 (openFile の key の先頭) */
+  function drawPrCard(card, pr, d, { fileKey, error = '' }) {
+    const { avatar, ago, checks, review } = window.SideGitLogMap;
+    const c = d?.checks || pr.checks;
+    const sum = (key) => d.files.reduce((n, f) => n + (f[key] ?? 0), 0);
+    const counted = d && d.files.some((f) => f.additions != null);
+    const all = d && d.files.length === d.filesTotal;
+    const bar = (f) => {
+      const n = (f.additions || 0) + (f.deletions || 0);
+      return n ? `<span class="lvm-bar" style="--w:${Math.max(4, Math.min(48, Math.round(Math.sqrt(n) * 4)))}px;--a:${Math.round((f.additions || 0) / n * 100)}%"></span>` : '';
+    };
+    const num = (f) => `${bar(f)}<span class="num">${f.additions == null ? '' : `<span class="p">+${f.additions}</span>`} ${f.deletions == null ? '' : `<span class="m">−${f.deletions}</span>`}</span>`;
+    const attention = (c?.items || []).filter((i) => i.state !== 'passed');
+    const when = (iso) => ago(Date.parse(iso) / 1000 || 0, new Date());
+    const merged = pr.state === 'merged';
+    card.classList.add('lvm-pr-card');
+    card.setAttribute('aria-label', `PR #${pr.id}`);
+    card.innerHTML = `<div class="lvm-card-head">${avatar(pr.author)}<b>${esc(pr.title)}</b><div class="lv-spacer"></div>
+        <button type="button" class="lv-btn" data-copy="${esc(pr.url)}">URL をコピー</button><button type="button" class="lv-secondary" id="lvCardClose">閉じる</button></div>
+      <div class="lvm-card-by">#${pr.id} · ${esc(pr.author)} · ${merged ? `<span class="merged">${when(pr.closedAt)}にマージ</span>` : `${when(pr.createdAt)}に作成`} · ${esc(pr.source)} → ${esc(pr.target)}${pr.draft ? ' · 下書き' : ''}${pr.conflict && !merged ? ' · <span class="bad">競合あり</span>' : ''}</div>
+      ${error ? `<div class="lv-state error">${esc(error)}</div>` : !d ? '<div class="lvm-card-total">読み込み中…</div>' : `
+      ${d.body ? `<pre>${esc(d.body)}</pre>` : ''}
+      <div class="lvm-card-files">${d.files.map((f) => fileRow(`${fileKey}:${f.path}`, f.status, f.path, num(f))).join('') || '<div class="lv-empty">変更ファイルを表示できません</div>'}</div>
+      ${all ? '' : `<div class="lv-empty">${d.filesTotal} 件中 ${d.files.length} 件を表示</div>`}
+      <dl><dt>チェック</dt><dd>${c ? checks(c) || 'なし' : '取得できません'}</dd><dt>レビュー</dt><dd>${review(pr) || '—'}</dd>
+        <dt>コミット</dt><dd>${d.commits ?? pr.commits ?? '—'}</dd><dt>行数</dt><dd>${counted ? `<span class="lv-added">+${sum('additions')}</span> <span class="lv-deleted">−${sum('deletions')}</span>${all ? '' : ' (表示分)'}` : '—'}</dd></dl>
+      ${attention.length ? `<ul>${attention.map((i) => `<li class="${i.state === 'failed' ? 'bad' : ''}">${i.state === 'failed' ? '✕' : '…'} ${esc(i.name)}</li>`).join('')}</ul>` : ''}
+      ${d.notes.map((n) => `<div class="lv-empty">${esc(n)}</div>`).join('')}`}`;
+    markActiveFile();
+  }
+
   async function renderPrCard() {
     const seq = ++prDetailSeq;
     const row = state.prOpen !== null && $('lvRows').querySelector(`[data-pr="${state.prOpen}"]`);
     if (!row) return;
     const pr = state.pr.data.prs.find((p) => p.id === state.prOpen);
-    const { avatar, ago, checks, review } = window.SideGitLogMap;
     const card = document.createElement('div');
-    card.className = 'lvm-card lvm-pr-card';
+    card.className = 'lvm-card';
     card.setAttribute('role', 'region');
-    card.setAttribute('aria-label', `PR #${pr.id}`);
     card.style.top = `${row.offsetTop + 4}px`;
     $('lvRows').append(card);
-    const draw = (d, error = '') => {
-      const c = d?.checks || pr.checks;
-      const sum = (key) => d.files.reduce((n, f) => n + (f[key] ?? 0), 0);
-      const counted = d && d.files.some((f) => f.additions != null);
-      const all = d && d.files.length === d.filesTotal;
-      const bar = (f) => {
-        const n = (f.additions || 0) + (f.deletions || 0);
-        return n ? `<span class="lvm-bar" style="--w:${Math.max(4, Math.min(48, Math.round(Math.sqrt(n) * 4)))}px;--a:${Math.round((f.additions || 0) / n * 100)}%"></span>` : '';
-      };
-      const num = (f) => `${bar(f)}<span class="num">${f.additions == null ? '' : `<span class="p">+${f.additions}</span>`} ${f.deletions == null ? '' : `<span class="m">−${f.deletions}</span>`}</span>`;
-      const attention = (c?.items || []).filter((i) => i.state !== 'passed');
-      card.innerHTML = `<div class="lvm-card-head">${avatar(pr.author)}<b>${esc(pr.title)}</b><div class="lv-spacer"></div>
-          <button type="button" class="lv-btn" id="lvPrCopy">URL をコピー</button><button type="button" class="lv-secondary" id="lvCardClose">閉じる</button></div>
-        <div class="lvm-card-by">#${pr.id} · ${esc(pr.author)} · ${ago(Date.parse(pr.createdAt) / 1000 || 0, new Date())}に作成 · ${esc(pr.source)} → ${esc(pr.target)}${pr.draft ? ' · 下書き' : ''}${pr.conflict ? ' · <span class="bad">競合あり</span>' : ''}</div>
-        ${error ? `<div class="lv-state error">${esc(error)}</div>` : !d ? '<div class="lvm-card-total">読み込み中…</div>' : `
-        ${d.body ? `<pre>${esc(d.body)}</pre>` : ''}
-        <div class="lvm-card-files">${d.files.map((f) => fileRow(`p:${pr.id}:${f.path}`, f.status, f.path, num(f))).join('') || '<div class="lv-empty">変更ファイルを表示できません</div>'}</div>
-        ${all ? '' : `<div class="lv-empty">${d.filesTotal} 件中 ${d.files.length} 件を表示</div>`}
-        <dl><dt>チェック</dt><dd>${c ? checks(c) || 'なし' : '取得できません'}</dd><dt>レビュー</dt><dd>${review(pr) || '—'}</dd>
-          <dt>コミット</dt><dd>${d.commits ?? pr.commits ?? '—'}</dd><dt>行数</dt><dd>${counted ? `<span class="lv-added">+${sum('additions')}</span> <span class="lv-deleted">−${sum('deletions')}</span>${all ? '' : ' (表示分)'}` : '—'}</dd></dl>
-        ${attention.length ? `<ul>${attention.map((i) => `<li class="${i.state === 'failed' ? 'bad' : ''}">${i.state === 'failed' ? '✕' : '…'} ${esc(i.name)}</li>`).join('')}</ul>` : ''}
-        ${d.notes.map((n) => `<div class="lv-empty">${esc(n)}</div>`).join('')}`}`;
-      markActiveFile();
-    };
+    const draw = (d, error = '') => drawPrCard(card, pr, d, { fileKey: `p:${pr.id}`, error });
     const cached = prCache.get(pr.id);
     draw(cached?.detail || null);
     if (cached && !cached.stale) return;
@@ -636,7 +646,9 @@
     const note = prNote();
     const nowTop = () => $('lvRows').querySelector('.lvm-now')?.offsetTop;
     const before = nowTop();
+    const view = loadView();
     const model = window.SideGitLogMap.build({
+      seen: view.mapSeen || null, expanded: state.mapExpanded, knowsMe: Boolean(data?.knowsMe),
       // 1 つのブランチだけを見ているときは、そのブランチの PR に絞る
       prs: data?.provider ? data.prs.filter((p) => !focus || focus.name === p.source || focus.name.endsWith(`/${p.source}`)) : null,
       note,
@@ -651,18 +663,27 @@
     // PR が後から届いて描き直しても、強調の動きを最初からやり直さない
     $('lvRows').style.setProperty('--fresh-delay', `${mapSeen.at - Date.now()}ms`);
     const { html, width } = window.SideGitLogMap.render(model, {
-      rowClass: (c) => [state.cardOpen && state.selected === c.hash || state.anchor === c.hash ? 'sel' : '', matches(c) ? '' : 'dim', fresh.has(c.hash) ? 'fresh' : ''].join(' '),
+      rowClass: (c, all) => [!all && (state.cardOpen && state.selected === c.hash || state.anchor === c.hash) ? 'sel' : '', (all || [c.hash]).some((h) => fresh.has(h.hash || h)) ? 'fresh' : ''].join(' '),
       badge: refBadge, note, openPr: state.prOpen, prMore: !focus && Boolean(data && (data.more || data.total > data.prs.length)),
     });
     $('lvHistory').style.setProperty('--lvm-graph-w', `${width}px`);
     state.mapTrunk = model.trunk?.ref || '';
-    $('lvRows').innerHTML = html + moreButton();
+    state.mapMerges = data?.provider ? model.merges : new Set();
+    $('lvRows').innerHTML = html;
     $('lvRows').classList.toggle('pr-open', state.prOpen !== null);
     // PR が後から増減しても、読んでいるコミットの位置をずらさない
     if (before !== undefined && $('lvBody').scrollTop > before) $('lvBody').scrollTop += nowTop() - before;
     renderAuthors();
     renderDetail();
     renderPrCard();
+  }
+
+  // 確認した時点の各ブランチの先端を覚え、次からはそこから増えた分だけを出す
+  function markSeen() {
+    saveView({ mapSeen: { tips: [...new Set([state.head, ...state.refs.map((r) => r.target)])].filter(Boolean), at: Math.floor(Date.now() / 1000) } });
+    state.mapExpanded.clear();
+    state.cardOpen = false;
+    renderHistory();
   }
 
   function closeCard() {
@@ -674,7 +695,7 @@
   }
 
   async function renderCard(seq) {
-    $('lvRows').querySelector('.lvm-card:not(.lvm-pr-card)')?.remove();
+    $('lvRows').querySelector('.lvm-card')?.remove();
     const row = state.cardOpen && $('lvRows').querySelector(`.lv-row[data-hash="${state.selected}"]`);
     if (!row) return;
     const hash = state.selected;
@@ -709,10 +730,38 @@
         return { key: `w:${c.path}`, status: st === '?' ? 'U' : st, path: c.path };
       }));
     }
-    const cached = cardCache.get(hash);
-    if (cached) return draw(cached.body, cached.files);
-    draw('', null);
     const repoPath = state.repo;
+    // マージでできたコミットなら、読み込めしだい PR の内容に切り替える
+    const showPr = async (entry) => {
+      const known = entry.pr;
+      if (known) {
+        drawPrCard(card, known.pr, known, { fileKey: `c:${hash}` });
+        place();
+      }
+      if (known === null || (known && !known.checks?.pending) || !state.mapMerges.has(hash)) return;
+      if (!known) card.querySelector('.lvm-card-total').insertAdjacentHTML('beforeend', '<span class="lvm-pr-note">PR を確認中…</span>');
+      try {
+        const found = await invoke('pr_for_commit', { repoPath, hash });
+        if (repoPath === state.repo) entry.pr = found;
+        if (seq !== detailSeq) return;
+        if (found) {
+          drawPrCard(card, found.pr, found, { fileKey: `c:${hash}` });
+          place();
+        } else card.querySelector('.lvm-pr-note')?.remove();
+      } catch (e) {
+        const el = seq === detailSeq && card.querySelector('.lvm-pr-note');
+        if (el) {
+          el.textContent = `PR を読み取れません: ${errText(e)}`;
+          place();
+        }
+      }
+    };
+    const cached = cardCache.get(hash);
+    if (cached) {
+      draw(cached.body, cached.files);
+      return showPr(cached);
+    }
+    draw('', null);
     const parent = graph.byHash.get(hash).parents[0];
     try {
       const [detail, files] = await Promise.all([
@@ -724,6 +773,7 @@
       const entry = { body: detail?.body || '', files: (files || []).map((f) => ({ ...f, key: `c:${hash}:${f.path}` })) };
       cardCache.set(hash, entry);
       draw(entry.body, entry.files);
+      showPr(entry);
     } catch (e) {
       if (seq === detailSeq) draw('', null, errText(e));
     }
@@ -755,6 +805,11 @@
     if (hash !== 'WT' && !graph.byHash.has(hash)) {
       toast('そのコミットは表示中の履歴にありません (ブランチの表示や読み込み件数を確認してください)');
       return;
+    }
+    // マップは新着しか並べないため、出ていないコミットは履歴で開く
+    if (state.mode === 'map' && !$('lvRows').querySelector(`.lv-row[data-hash="${hash}"]`)) {
+      state.scrollAfterLoad = true;
+      setMode('history');
     }
     if (state.revision || extend) closeDiff();
     state.revision = null;
@@ -797,7 +852,18 @@
     }
     if (e.target.id === 'lvCardClose') return closeCard();
     if (e.target.id === 'lvPrRetry') return loadPrs(true);
-    if (e.target.id === 'lvPrCopy') return copy(state.pr.data.prs.find((p) => p.id === state.prOpen).url);
+    if (e.target.id === 'lvMapSeen') return markSeen();
+    if (e.target.id === 'lvMapHistory') return setMode('history');
+    const news = e.target.closest('[data-news]');
+    if (news) {
+      const { news: key } = news.dataset;
+      if (!state.mapExpanded.delete(key)) state.mapExpanded.add(key);
+      state.cardOpen = false;
+      renderHistory();
+      [...$('lvRows').querySelectorAll('[data-news]')].find((el) => el.dataset.news === key)?.querySelector('button').focus({ preventScroll: true });
+      return;
+    }
+    if (e.target.dataset.copy) return copy(e.target.dataset.copy);
     const pr = e.target.closest('[data-pr]');
     if (pr) return openPr(Number(pr.dataset.pr));
     const compare = e.target.closest('[data-compare]');
@@ -1544,8 +1610,8 @@
     $('lvHistory').hidden = mode === 'compare';
     $('lvHistory').classList.toggle('lv-map', mode === 'map');
     $('lvCompare').hidden = mode !== 'compare';
-    $('lvSearch').disabled = mode === 'compare';
-    $('lvAuthor').disabled = mode === 'compare';
+    $('lvSearch').disabled = mode !== 'history';
+    $('lvAuthor').disabled = mode !== 'history';
     closeDiff();
     if (mode === 'compare') {
       if (!state.base) state.base = state.headBranch || '';
@@ -1621,7 +1687,8 @@
     ++prDetailSeq;
     state.pr = { status: 'idle', data: null, error: '', at: 0 };
     state.prOpen = null;
-    state.cardOpen = state.mapAll = false;
+    state.cardOpen = state.mapAll = state.scrollAfterLoad = false;
+    state.mapExpanded.clear();
     const view = loadView();
     state.hidden = new Set(view.hidden || []);
     state.method = view.method || 'no-ff';
@@ -1659,7 +1726,7 @@
     }
     if ((e.ctrlKey || e.metaKey) && (e.key === 'f' || e.key === 'F')) {
       e.preventDefault();
-      if (state.mode === 'compare') setMode('history');
+      if (state.mode !== 'history') setMode('history');
       $('lvSearch').focus();
       $('lvSearch').select();
       return;
