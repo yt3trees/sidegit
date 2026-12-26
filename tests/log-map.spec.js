@@ -167,3 +167,15 @@ test('内容が少なくても、一覧とマップがウィンドウの下端�
   await page.locator('#lvModeHistory').click();
   await expect.poll(bottom).toBe(1200);
 });
+
+test('確認済みにした後も、線の丸と行の高さが揃う', async ({ page, log }) => {
+  const gaps = () => page.evaluate(() => {
+    const rows = [...document.querySelectorAll('.lvm-news')].map(el => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; });
+    const dots = [...document.querySelectorAll('.lvm-graph circle[r="11"]')].map(el => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; });
+    return rows.length && rows.length === dots.length ? Math.max(...rows.map((y, i) => Math.abs(y - dots[i]))) : Infinity;
+  });
+  await expect.poll(gaps).toBeLessThan(2);
+  await page.locator('#lvMapSeen').click();
+  await expect(page.locator('.lvm-none')).toBeVisible();
+  await expect.poll(gaps).toBeLessThan(2);
+});

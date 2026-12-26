@@ -232,7 +232,7 @@
       if (commits.length > OPEN_LIMIT) lines.push({ kind: 'more', b, count: commits.length - OPEN_LIMIT, h: NOTE_H });
     };
     for (const g of news) addGroup(g, false);
-    if (!news.length) lines.push({ kind: 'none', h: NOTE_H });
+    if (!news.length) lines.push({ kind: 'none', h: ROW_H });
     if (seen) lines.push({ kind: 'seen', h: NOTE_H });
     for (const g of old) addGroup(g, true);
     let downHeight = 0;
