@@ -86,8 +86,8 @@ jobs:
           Copy-Item src-tauri/target/release/sidegit.exe dist/sidegit.exe
           $tag = if ($env:SIDEGIT_CHANNEL -eq 'stable') { $env:GITHUB_REF_NAME } else { 'latest' }
           $previous = git tag --list 'v*' --sort=-v:refname | Where-Object { $_ -ne $tag } | Select-Object -First 1
-          $range = if ($previous) { @("$previous..HEAD") } else { @('HEAD') }
-          $notes = @(git log @range -n 50 --no-merges '--pretty=format:- %s') -join "`n"
+          $range = if ($previous) { "$previous..HEAD" } else { 'HEAD' }
+          $notes = @(git log $range -n 50 --no-merges '--pretty=format:- %s') -join "`n"
           if (-not $notes) { $notes = "- $(git log -1 --pretty=%s)" }
           $manifest = [ordered]@{
             schema  = 1
