@@ -6,9 +6,14 @@ const test = base.extend({
     await page.addInitScript(() => {
       const events = {};
       window.requests = [];
+      window.saved = [];
       window.__TAURI__ = {
         event: { listen: async (name, handler) => { events[name] = handler; } },
-        core: { invoke: async (cmd, args) => requests.push(cmd === 'diff_request' ? args.payload : cmd) },
+        core: { invoke: async (cmd, args) => {
+          // 設定の保存は画面の操作とは別に記録する
+          if (cmd === 'save_app_state') window.saved.push(args.settings);
+          else requests.push(cmd === 'diff_request' ? args.payload : cmd);
+        } },
       };
       window.show = payload => events['diff-data']({ payload });
     });
@@ -26,7 +31,7 @@ const test = base.extend({
     const show = (context = {}, patch = {}) => page.evaluate(payload => window.show(payload),
       { ...data, context: { ...data.context, ...context }, ...patch });
     await show();
-    await use({ show, requests: () => page.evaluate(() => window.requests) });
+    await use({ show, requests: () => page.evaluate(() => window.requests), saved: () => page.evaluate(() => window.saved) });
   },
 });
 test.use({ viewport: { width: 680, height: 760 } });
@@ -82,6 +87,7 @@ test('Split に切り替えると行選択を解除し、ブロック単位の�
   await page.locator('.hunk-selectable .diff-sign').last().click();
   await expect(page.locator('.hunk-btn.danger')).toContainText('選択行');
   await page.locator('#btnSplit').click();
+  expect(await diff.saved()).toEqual([expect.objectContaining({ diffMode: 'split' })]);
   await expect(page.locator('.hunk-selectable')).toHaveCount(0);
   await expect(page.locator('.split-cell').last()).toHaveText('<tag> & text');
   await page.locator('.hunk-btn.danger').click();

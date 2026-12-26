@@ -13,6 +13,7 @@ mod ext_search;
 mod ext_dashboard;
 mod ext_worktrees;
 mod ext_logview;
+mod ext_pr;
 mod ext_repo_settings;
 
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
@@ -1892,6 +1893,8 @@ pub fn run() {
             ext_logview::lv_rebase,
             ext_logview::lv_rebase_abort,
             ext_logview::lv_push_branch,
+            ext_pr::pr_list,
+            ext_pr::pr_detail,
             ext_repo_settings::repo_get_settings,
             ext_repo_settings::repo_save_settings,
             ext_repo_settings::repo_clear_credential,

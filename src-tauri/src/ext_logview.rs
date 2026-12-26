@@ -169,11 +169,13 @@ pub async fn lv_list_refs(repo_path: String) -> Result<LvRefs, String> {
     })
 }
 
-/// refs で指定したブランチ・タグ (完全な ref 名) と HEAD から辿れる履歴。refs が空ならすべてのブランチとタグ
+/// refs で指定したブランチ・タグ (完全な ref 名) と HEAD から辿れる履歴。refs が空ならすべてのブランチとタグ。
+/// date_order はブランチごとにまとめず、親子関係を保ったまま新しい順に並べる
 #[tauri::command]
-pub async fn lv_get_log(repo_path: String, refs: Vec<String>, limit: Option<usize>, include_head: Option<bool>) -> Result<Vec<LvCommit>, String> {
+pub async fn lv_get_log(repo_path: String, refs: Vec<String>, limit: Option<usize>, include_head: Option<bool>, date_order: Option<bool>) -> Result<Vec<LvCommit>, String> {
     let limit = limit.unwrap_or(400).clamp(1, 20000).to_string();
-    let mut args: Vec<String> = vec!["log".into(), "--topo-order".into(), "-n".into(), limit, LOG_FORMAT.into()];
+    let order = if date_order.unwrap_or(false) { "--date-order" } else { "--topo-order" };
+    let mut args: Vec<String> = vec!["log".into(), order.into(), "-n".into(), limit, LOG_FORMAT.into()];
     if refs.is_empty() {
         // --all は refs/copilot/ 等の非ブランチ ref まで拾うため、表示対象を明示する
         args.extend(["--branches".into(), "--remotes".into(), "--tags".into()]);
@@ -623,9 +625,9 @@ added in remote\n  their  100644 8ba3 new.txt\n@@ -0,0 +1 @@\n+n\n";
             assert_eq!(refs.head_branch.as_deref(), Some("main"));
             assert!(refs.refs.iter().any(|r| r.name == "feat" && r.kind == "local"));
 
-            let log = lv_get_log(repo.clone(), vec!["refs/heads/feat".into()], None, None).await.unwrap();
+            let log = lv_get_log(repo.clone(), vec!["refs/heads/feat".into()], None, None, None).await.unwrap();
             assert_eq!(log.len(), 4, "feat と HEAD から辿れるコミット");
-            let only = lv_get_log(repo.clone(), vec!["refs/heads/feat".into()], None, Some(false)).await.unwrap();
+            let only = lv_get_log(repo.clone(), vec!["refs/heads/feat".into()], None, Some(false), Some(true)).await.unwrap();
             assert_eq!(only.len(), 3);
             assert_eq!(only[0].subject, "feat: a");
             assert_eq!(lv_list_refs(repo.clone()).await.unwrap().head_branch.as_deref(), Some("main"));

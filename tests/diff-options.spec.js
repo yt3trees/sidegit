@@ -9,15 +9,20 @@ const diffTest = base.extend({
     await page.addInitScript(() => {
       const events = {};
       window.requests = [];
+      window.saved = [];
       window.__TAURI__ = {
         event: { listen: async (name, handler) => { events[name] = handler; } },
-        core: { invoke: async (cmd, args) => requests.push(cmd === 'diff_request' ? args.payload : cmd) },
+        core: { invoke: async (cmd, args) => {
+          // 設定の保存は画面の操作とは別に記録する
+          if (cmd === 'save_app_state') window.saved.push(args.settings);
+          else requests.push(cmd === 'diff_request' ? args.payload : cmd);
+        } },
       };
       window.show = payload => events['diff-data']({ payload });
     });
     await page.goto('diff.html');
     const show = payload => page.evaluate(p => window.show(p), payload);
-    await use({ show, requests: () => page.evaluate(() => window.requests) });
+    await use({ show, requests: () => page.evaluate(() => window.requests), saved: () => page.evaluate(() => window.saved) });
   },
 });
 diffTest.use({ viewport: { width: 760, height: 760 } });
@@ -34,6 +39,7 @@ diffTest('空白無視 (-w) トグルで要求を送り、有効時は Hunk 操�
   await page.locator('#btnIgnoreWs').click();
   await expect(page.locator('#btnIgnoreWs')).toHaveAttribute('aria-pressed', 'true');
   expect(await diff.requests()).toEqual([{ action: 'ignore-ws', value: true }]);
+  expect(await diff.saved()).toEqual([expect.objectContaining({ ignoreWhitespace: true })]);
 
   await diff.show({ ...payload, ignoreWhitespace: true });
   await expect(page.locator('.hunk-actions')).toHaveCount(0);
