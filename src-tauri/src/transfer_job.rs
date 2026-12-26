@@ -43,6 +43,10 @@ impl Drop for Job {
     }
 }
 
+pub fn active() -> bool {
+    !JOBS.lock().unwrap().is_empty()
+}
+
 pub fn cancel(id: u32) -> io::Result<()> {
     let jobs = JOBS.lock().unwrap();
     if let Some(handle) = jobs.get(&id) {

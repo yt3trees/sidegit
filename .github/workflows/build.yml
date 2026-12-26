@@ -1,16 +1,34 @@
 name: Build Portable SideGit (Windows)
 
+# main への push は Latest、v1.2.3 形式のタグは Stable として公開する。
+# アプリは実行番号 (GITHUB_RUN_NUMBER) で新旧を比べる。このファイルの名前を変えると番号が 1 に戻り、
+# 配布済みのアプリが更新を見つけられなくなるため、名前を変えないこと。
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build-windows:
     runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # 変更内容の一覧に前のタグからの履歴を使う
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -20,8 +38,36 @@ jobs:
         with:
           workspaces: src-tauri
 
+      # 署名鍵がなければ公開せず、自動アップデートが無効の exe を Artifacts にだけ残す
+      - name: Prepare release identity
+        id: release
+        env:
+          SIDEGIT_UPDATE_PRIVATE_KEY: ${{ secrets.SIDEGIT_UPDATE_PRIVATE_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $config = '{}'
+          $channel = if ($env:GITHUB_REF -match '^refs/tags/v\d+\.\d+\.\d+$') { 'stable' }
+            elseif ($env:GITHUB_REF -eq 'refs/heads/main') { 'latest' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and -not $channel) { throw 'Release tags must look like v1.2.3.' }
+          if ($channel -eq 'stable') { $config = @{ version = $env:GITHUB_REF_NAME.Substring(1) } | ConvertTo-Json -Compress }
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP/tauri.json", $config)
+          if (-not $channel) { return }
+          if ([string]::IsNullOrWhiteSpace($env:SIDEGIT_UPDATE_PRIVATE_KEY)) {
+            if ($channel -eq 'stable') { throw 'SIDEGIT_UPDATE_PRIVATE_KEY is not set.' }
+            Write-Host '::warning::SIDEGIT_UPDATE_PRIVATE_KEY is not set. Skipping the release.'
+            return
+          }
+          $version = if ($channel -eq 'stable') { $env:GITHUB_REF_NAME }
+            else { "Latest #$env:GITHUB_RUN_NUMBER ($($env:GITHUB_SHA.Substring(0, 7)))" }
+          $publicKey = ./scripts/sign-update.ps1 PublicKey
+          "SIDEGIT_UPDATE_PUBLIC_KEY=$publicKey" >> $env:GITHUB_ENV
+          "SIDEGIT_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER" >> $env:GITHUB_ENV
+          "SIDEGIT_VERSION=$version" >> $env:GITHUB_ENV
+          "SIDEGIT_CHANNEL=$channel" >> $env:GITHUB_ENV
+          "channel=$channel" >> $env:GITHUB_OUTPUT
+
       - name: Build single portable sidegit.exe
-        run: npx --yes @tauri-apps/cli@2 build --no-bundle
+        run: npx --yes "@tauri-apps/cli@2" build --no-bundle --config "$env:RUNNER_TEMP/tauri.json"
 
       - name: Upload sidegit.exe artifact
         uses: actions/upload-artifact@v4
@@ -29,3 +75,56 @@ jobs:
           name: sidegit-windows-portable
           path: src-tauri/target/release/sidegit.exe
           if-no-files-found: error
+
+      - name: Sign the update manifest
+        if: steps.release.outputs.channel
+        env:
+          SIDEGIT_UPDATE_PRIVATE_KEY: ${{ secrets.SIDEGIT_UPDATE_PRIVATE_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item src-tauri/target/release/sidegit.exe dist/sidegit.exe
+          $tag = if ($env:SIDEGIT_CHANNEL -eq 'stable') { $env:GITHUB_REF_NAME } else { 'latest' }
+          $previous = git tag --list 'v*' --sort=-v:refname | Where-Object { $_ -ne $tag } | Select-Object -First 1
+          $range = if ($previous) { @("$previous..HEAD") } else { @('HEAD') }
+          $notes = @(git log @range -n 50 --no-merges '--pretty=format:- %s') -join "`n"
+          if (-not $notes) { $notes = "- $(git log -1 --pretty=%s)" }
+          $manifest = [ordered]@{
+            schema  = 1
+            version = $env:SIDEGIT_VERSION
+            channel = $env:SIDEGIT_CHANNEL
+            build   = [long]$env:SIDEGIT_BUILD_NUMBER
+            tag     = $tag
+            size    = (Get-Item dist/sidegit.exe).Length
+            sha256  = (Get-FileHash dist/sidegit.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+            notes   = $notes
+          }
+          [IO.File]::WriteAllText("$PWD/dist/update.json", ($manifest | ConvertTo-Json -Compress))
+          [IO.File]::WriteAllText("$PWD/dist/notes.md", $notes)
+          ./scripts/sign-update.ps1 Sign -Path "$PWD/dist/update.json"
+
+      - name: Publish the release
+        if: steps.release.outputs.channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $stable = $env:SIDEGIT_CHANNEL -eq 'stable'
+          $tag = if ($stable) { $env:GITHUB_REF_NAME } else { 'latest' }
+          $title = if ($stable) { $tag } else { 'Latest Build' }
+          $kind = if ($stable) { '--latest' } else { '--prerelease' }
+          if (-not $stable) {
+            git tag -f latest $env:GITHUB_SHA
+            git push -f origin refs/tags/latest
+          }
+          $exists = $true
+          try { gh release view $tag 2>&1 | Out-Null } catch { $exists = $false }
+          $assets = 'dist/sidegit.exe', 'dist/update.json', 'dist/update.json.sig'
+          if ($exists) {
+            # アプリが先に見る更新情報を最後に置き換える
+            foreach ($asset in $assets) { gh release upload $tag $asset --clobber }
+            gh release edit $tag $kind --title $title --notes-file dist/notes.md
+          } else {
+            gh release create $tag @assets $kind --title $title --notes-file dist/notes.md
+          }

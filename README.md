@@ -16,6 +16,7 @@
 - ファイル保存の自動監視 (notify crate による自動リロード)
 - 複数リポジトリの切り替え・記憶
 - Git Worktree のレビュー・追加・削除
+- GitHub Releases からの自動アップデート
 
 ## マップで次にすることを確認する
 
@@ -100,6 +101,14 @@ PR を「あなたのレビュー待ち」「あなたの修正待ち」「マ�
 - 同じ優先度では、各最上位フォルダから変更行数（追加と削除の合計）が多い順に1件ずつ選び、一巡したら次の候補に進みます。大きな差分は先頭部分だけを使うため、重要な変更が下書きから漏れていないか確認してください。
 
 SideGit は Claude Code のログイン状態を確認し、Pro / Max を確認できない場合は生成を中止します。API キーへの自動切り替えはありません。**追加料金を避けるには、Claude 側の有料追加利用を無効にしてください。** [サブスクリプションの利用枠](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan) と [追加利用の管理](https://support.claude.com/en/articles/12429409-manage-usage-credits-for-paid-claude-plans) を参照してください。
+
+## アップデート
+
+[Releases](https://github.com/yt3trees/sidegit/releases) の `sidegit.exe` は、新しい版を自動でダウンロードします。準備ができると通知し、「…」メニューに青い印を付けます。メニューの「アップデート」で変更内容を確認し、「再起動して更新」を押してください。新しい版を起動できなければ、元の版に戻ります。
+
+同じ画面で、チャンネル (Stable / Latest / 無効) の変更と、終了時に適用する設定ができます。手元でビルドした exe と Actions の Artifacts のうち署名鍵なしで作られたものは、自動アップデートの対象外です。
+
+仕組みと公開手順は [docs/auto-update.md](docs/auto-update.md) を参照してください。
 
 ## 動作に必要な環境 (Windows)
 

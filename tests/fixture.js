@@ -49,6 +49,7 @@ const test = base.extend({
       window.git = {
         calls, statuses, pending, hold: null, unknown: [], stashes,
         search: {}, files: [], remotes: [],
+        update: { enabled: true, version: 'v1.0.0', channel: 'stable', applyOnExit: false, phase: '', message: '', ...JSON.parse(sessionStorage.getItem('mockUpdate') || '{}') },
         undo: { hasParent: true, onUpstream: false },
         emit(name, payload) {
           if (!listeners.has(name)) throw new Error('未登録のイベント: ' + name);
@@ -147,6 +148,11 @@ const test = base.extend({
           case 'get_commit_file_diff':
           case 'get_working_diff': return { title: args.filePath, hunks: [] };
           case 'get_autostart': return false;
+          case 'update_status':
+          case 'update_check': return structuredClone(git.update);
+          case 'update_configure': return Object.assign(git.update, { channel: args.channel, applyOnExit: args.applyOnExit });
+          case 'update_open_notes':
+          case 'update_apply': break;
           case 'pick_repo_folder': return git.folder || null;
           case 'get_dock_state':
             if (dockStartup === 'late' && ++dockQueries === 1) return { docked: false };

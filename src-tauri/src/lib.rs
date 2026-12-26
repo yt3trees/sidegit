@@ -15,6 +15,7 @@ mod ext_worktrees;
 mod ext_logview;
 mod ext_pr;
 mod ext_repo_settings;
+mod ext_update;
 
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::HashMap;
@@ -1176,6 +1177,7 @@ fn get_dock_state(state: State<'_, DockState>) -> DockInfo {
 /// UI の準備ができたらウィンドウを表示する (ドック状態での起動時のちらつき防止)
 #[tauri::command]
 fn ui_ready(window: WebviewWindow, state: State<'_, DockState>) {
+    ext_update::signal_healthy();
     if !state.startup_resolved.load(Ordering::SeqCst) {
         return;
     }
@@ -1235,6 +1237,7 @@ fn hide_window(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn close_window(app: AppHandle) {
     save_window_state_now(&app);
+    ext_update::apply_on_exit(&app);
     app.exit(0);
 }
 
@@ -1503,6 +1506,9 @@ fn watch_repo(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if ext_update::run_updater() {
+        return;
+    }
     #[cfg(windows)]
     let single_instance_guard = match win_native::acquire_single_instance() {
         Some(guard) => guard,
@@ -1529,10 +1535,12 @@ pub fn run() {
             save_seq: AtomicU64::new(0),
         })
         .manage(AppPersistState::default())
+        .manage(ext_update::UpdateState::default())
         .manage(TrayState {
             autostart_item: Mutex::new(None),
         })
         .setup(move |app| {
+            ext_update::start(app.handle());
             #[cfg(windows)]
             {
                 let app_handle = app.handle().clone();
@@ -1665,6 +1673,7 @@ pub fn run() {
                         }
                         "quit" => {
                             save_window_state_now(app);
+                            ext_update::apply_on_exit(app);
                             app.exit(0);
                         }
                         _ => {}
@@ -1899,6 +1908,11 @@ pub fn run() {
             ext_repo_settings::repo_get_settings,
             ext_repo_settings::repo_save_settings,
             ext_repo_settings::repo_clear_credential,
+            ext_update::update_status,
+            ext_update::update_check,
+            ext_update::update_configure,
+            ext_update::update_open_notes,
+            ext_update::update_apply,
             load_app_state,
             save_app_state,
         ])
