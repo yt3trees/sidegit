@@ -135,3 +135,20 @@ test('リポジトリ変更後に前の一覧を復元しない', async ({ page,
   await expect(page.locator('#btnWorktrees svg')).toBeVisible();
   await expect(page.locator('#wtCount')).toBeHidden();
 });
+
+test('コミット済み差分のみの重複比較でも例外を起こさず差分を開く', async ({ page, app }) => {
+  await page.evaluate(() => {
+    git.wt.trees[0].changes = [];
+    git.wt.trees[1].changes = [];
+    git.wt.overlaps = [{ path: 'shared.js', trees: [0, 1], nearby: false, start: '00abc123' }];
+  });
+  await page.locator('#wtRefresh').click();
+  await expect(page.locator('#wtOverlap')).toBeVisible();
+  await page.locator('#wtOverlap summary').click();
+  await page.locator('#wtOverlap .wt-row').click();
+  expect(await app.calls('worktree_diff')).toEqual([
+    { cmd: 'worktree_diff', repoPath: '/alpha', filePath: 'shared.js', start: '00abc123' },
+    { cmd: 'worktree_diff', repoPath: '/AI work', filePath: 'shared.js', start: '00abc123' },
+  ]);
+  expect((await app.calls('show_diff_window')).at(-1).diff.title).toBe('shared.js');
+});

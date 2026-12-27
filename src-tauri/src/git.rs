@@ -1,6 +1,6 @@
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use tokio::process::Command;
 
 #[cfg(windows)]
@@ -18,6 +18,8 @@ pub struct BranchItem {
 #[serde(rename_all = "camelCase")]
 pub struct FileChange {
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orig_path: Option<String>,
     pub name: String,
     pub dir: String,
     pub status: String,
@@ -229,6 +231,53 @@ fn split_path_parts(rel_path: &str) -> (String, String) {
     }
 }
 
+/// ブランチ名・ハッシュ・ref 名として受け付けられる文字列か (オプションと解釈される "-" 始まりや空白・改行を拒否)
+pub(crate) fn valid_rev(s: &str) -> Result<&str, String> {
+    let t = s.trim();
+    if t.is_empty()
+        || t.starts_with('-')
+        || t.chars().any(|c| c.is_whitespace() || c.is_control())
+        || t.contains("..")
+    {
+        return Err(format!("ブランチ名またはコミットが不正です: {s}"));
+    }
+    Ok(t)
+}
+
+/// リポジトリ内の相対パスだけを受け付ける (絶対パス・ドライブ指定・".." は拒否)
+pub(crate) fn repo_rel_path(repo_path: &str, rel: &str) -> Result<PathBuf, String> {
+    if rel.is_empty()
+        || rel.contains(':')
+        || rel.contains('\0')
+        || rel.starts_with('/')
+        || rel.starts_with('\\')
+    {
+        return Err("不正なパスです".into());
+    }
+    if Path::new(rel)
+        .components()
+        .any(|c| matches!(c, Component::Prefix(_) | Component::RootDir | Component::ParentDir))
+    {
+        return Err("不正なパスです".into());
+    }
+    let mut out = PathBuf::from(repo_path);
+    let mut has_segment = false;
+    for seg in rel.split(['/', '\\']) {
+        if seg == ".." {
+            return Err("不正なパスです".into());
+        }
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        out.push(seg);
+        has_segment = true;
+    }
+    if !has_segment {
+        return Err("不正なパスです".into());
+    }
+    Ok(out)
+}
+
 pub async fn get_repo_status(repo_path: &str) -> Result<RepoStatus, String> {
     // --no-optional-locks: status が .git/index を書き換えないようにする。書き換えると監視イベントになり、
     // 再読み込み → status → 書き換え … と更新が止まらなくなる (他の git 操作とのロック競合も避けられる)
@@ -259,6 +308,7 @@ pub async fn get_repo_status(repo_path: &str) -> Result<RepoStatus, String> {
             let (name, dir) = split_path_parts(&path);
             changes.push(FileChange {
                 path,
+                orig_path: None,
                 name,
                 dir,
                 status: "U".to_string(),
@@ -276,6 +326,7 @@ pub async fn get_repo_status(repo_path: &str) -> Result<RepoStatus, String> {
                 let (name, dir) = split_path_parts(&path);
                 changes.push(FileChange {
                     path,
+                    orig_path: None,
                     name,
                     dir,
                     status: "!".to_string(),
@@ -293,10 +344,13 @@ pub async fn get_repo_status(repo_path: &str) -> Result<RepoStatus, String> {
                 let mut xy_chars = xy.chars();
                 let x = xy_chars.next().unwrap_or('.');
                 let y = xy_chars.next().unwrap_or('.');
-                let raw_path = if line.starts_with("2 ") && parts.len() >= 10 {
-                    parts[9].split('\t').next().unwrap_or(parts[9])
+                let (raw_path, orig_path) = if line.starts_with("2 ") && parts.len() >= 10 {
+                    match parts[9].split_once('\t') {
+                        Some((p, orig)) => (p, if x == 'R' { Some(orig.to_string()) } else { None }),
+                        None => (parts[9], None),
+                    }
                 } else {
-                    parts[8]
+                    (parts[8], None)
                 };
                 let path = raw_path.to_string();
                 let (name, dir) = split_path_parts(&path);
@@ -305,6 +359,7 @@ pub async fn get_repo_status(repo_path: &str) -> Result<RepoStatus, String> {
                 let status_char = if y != '.' { y } else { x };
                 changes.push(FileChange {
                     path,
+                    orig_path,
                     name,
                     dir,
                     status: status_char.to_string(),
@@ -351,6 +406,24 @@ async fn detect_operation(repo_path: &str) -> Option<String> {
         .map(|(_, op)| op.to_string())
 }
 
+/// マージを中止する。
+/// `git merge --abort` が失敗した場合、MERGE_HEAD 不在かつ SQUASH_MSG 存在 (--squash マージ中断時) に限り
+/// `git reset --merge` へフォールバックする。マージ非進行時や一時エラーでステージ済み変更を消さないため。
+pub(crate) async fn abort_merge(repo_path: &str) -> Result<String, String> {
+    match run_git(repo_path, &["merge", "--abort"]).await {
+        Ok(o) => Ok(o),
+        Err(err) => {
+            if let Ok(git_dir) = run_git(repo_path, &["rev-parse", "--absolute-git-dir"]).await {
+                let dir = Path::new(git_dir.trim());
+                if !dir.join("MERGE_HEAD").is_file() && dir.join("SQUASH_MSG").is_file() {
+                    return run_git(repo_path, &["reset", "--merge"]).await;
+                }
+            }
+            Err(err)
+        }
+    }
+}
+
 pub async fn stage_file(repo_path: &str, file_path: &str) -> Result<(), String> {
     run_git(repo_path, &["add", "--", file_path]).await?;
     Ok(())
@@ -382,6 +455,18 @@ pub async fn unstage_file(repo_path: &str, file_path: &str) -> Result<(), String
         run_git(repo_path, &["rm", "--cached", "--", file_path]).await?;
     }
     Ok(())
+}
+
+/// リネーム元のパスがある場合は元・先の両方をステージから外し、元ファイルの削除がインデックスに残るのを防ぐ
+pub async fn unstage_file_with_orig(
+    repo_path: &str,
+    file_path: &str,
+    orig_path: Option<&str>,
+) -> Result<(), String> {
+    match orig_path.filter(|o| !o.is_empty() && *o != file_path) {
+        Some(orig) => unstage_files(repo_path, &[file_path.to_string(), orig.to_string()]).await,
+        None => unstage_file(repo_path, file_path).await,
+    }
 }
 
 pub async fn unstage_files(repo_path: &str, file_paths: &[String]) -> Result<(), String> {
@@ -416,10 +501,10 @@ pub async fn unstage_all(repo_path: &str) -> Result<(), String> {
 }
 
 pub async fn discard_file(repo_path: &str, file_path: &str, is_untracked: bool) -> Result<(), String> {
+    let full = repo_rel_path(repo_path, file_path)?;
     if is_untracked {
         run_git(repo_path, &["clean", "-fd", "--", file_path]).await?;
         // git clean は入れ子のリポジトリ / worktree を消さずに成功を返すので、残っていればエラーにする
-        let full = Path::new(repo_path).join(file_path);
         if full.exists() {
             return Err(if full.is_dir() && full.join(".git").exists() {
                 "入れ子の Git リポジトリ (または worktree) は削除できません。必要ならエクスプローラーから削除してください".to_string()
@@ -533,6 +618,7 @@ pub async fn stash_push(repo_path: &str) -> Result<String, String> {
 }
 
 pub async fn get_commit_detail(repo_path: &str, hash: &str) -> Result<CommitDetail, String> {
+    let hash = valid_rev(hash)?;
     let out = run_git(
         repo_path,
         &[
@@ -574,12 +660,8 @@ pub async fn pull_repo(repo_path: &str, progress: Progress, mode: Option<&str>) 
 }
 
 pub async fn list_branches(repo_path: &str) -> Result<Vec<BranchItem>, String> {
-    let local_out = run_git(repo_path, &["branch", "--format=%(HEAD)%x1f%(refname:short)"])
-        .await
-        .unwrap_or_default();
-    let remote_out = run_git(repo_path, &["branch", "-r", "--format=%(refname:short)"])
-        .await
-        .unwrap_or_default();
+    let local_out = run_git(repo_path, &["branch", "--format=%(HEAD)%x1f%(refname:short)"]).await?;
+    let remote_out = run_git(repo_path, &["branch", "-r", "--format=%(refname:short)"]).await?;
 
     let mut branches = Vec::new();
     let mut local_names = std::collections::HashSet::new();
@@ -624,6 +706,7 @@ pub async fn checkout_branch(
     branch_name: &str,
     is_remote: bool,
 ) -> Result<String, String> {
+    let branch_name = valid_rev(branch_name)?;
     if is_remote {
         run_git(repo_path, &["checkout", "--track", branch_name]).await
     } else {
@@ -636,6 +719,7 @@ pub async fn create_branch(repo_path: &str, new_branch_name: &str) -> Result<Str
     if trimmed.is_empty() {
         return Err("ブランチ名を入力してください".to_string());
     }
+    let trimmed = valid_rev(trimmed)?;
     run_git(repo_path, &["checkout", "-b", trimmed]).await
 }
 
@@ -803,6 +887,7 @@ pub async fn get_commit_log(repo_path: &str, limit: usize) -> Result<Vec<CommitI
 }
 
 pub async fn get_commit_files(repo_path: &str, hash: &str) -> Result<Vec<CommitFile>, String> {
+    let hash = valid_rev(hash)?;
     let out = run_git(
         repo_path,
         &["show", "-m", "--first-parent", "--name-status", "--format=", hash],
@@ -977,6 +1062,24 @@ pub(crate) fn parse_unified_diff(title: String, raw_diff: &str) -> DiffResult {
 }
 
 const IMAGE_MAX_BYTES: usize = 8 * 1024 * 1024;
+const UNTRACKED_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+async fn read_file_limited(path: &Path, limit: usize) -> Result<(Vec<u8>, bool), String> {
+    use tokio::io::AsyncReadExt;
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|e| format!("ファイルの読み込みに失敗しました: {e}"))?;
+    let mut buf = Vec::new();
+    file.take((limit as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+        .await
+        .map_err(|e| format!("ファイルの読み込みに失敗しました: {e}"))?;
+    let truncated = buf.len() > limit;
+    if truncated {
+        buf.truncate(limit);
+    }
+    Ok((buf, truncated))
+}
 
 pub(crate) fn image_mime(path: &str) -> Option<&'static str> {
     let ext = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
@@ -1017,6 +1120,58 @@ async fn run_git_bytes(repo_path: &str, args: &[&str]) -> Option<Vec<u8>> {
     }
 }
 
+enum ImageSide {
+    Missing,
+    TooLarge(u64),
+    Data(Vec<u8>),
+}
+
+impl ImageSide {
+    fn byte_len(&self) -> Option<u64> {
+        match self {
+            Self::Missing => None,
+            Self::TooLarge(n) => Some(*n),
+            Self::Data(b) => Some(b.len() as u64),
+        }
+    }
+}
+
+async fn load_git_image(repo_path: &str, spec: &str) -> ImageSide {
+    let Ok(size_out) = run_git(repo_path, &["cat-file", "-s", spec]).await else {
+        return ImageSide::Missing;
+    };
+    if let Ok(size) = size_out.trim().parse::<u64>() {
+        if size > IMAGE_MAX_BYTES as u64 {
+            return ImageSide::TooLarge(size);
+        }
+    }
+    match run_git_bytes(repo_path, &["show", spec]).await {
+        Some(b) if b.len() > IMAGE_MAX_BYTES => ImageSide::TooLarge(b.len() as u64),
+        Some(b) => ImageSide::Data(b),
+        None => ImageSide::Missing,
+    }
+}
+
+async fn load_worktree_image(repo_path: &str, file_path: &str) -> ImageSide {
+    let Ok(full) = repo_rel_path(repo_path, file_path) else {
+        return ImageSide::Missing;
+    };
+    let Ok(meta) = tokio::fs::metadata(&full).await else {
+        return ImageSide::Missing;
+    };
+    if !meta.is_file() {
+        return ImageSide::Missing;
+    }
+    if meta.len() > IMAGE_MAX_BYTES as u64 {
+        return ImageSide::TooLarge(meta.len());
+    }
+    match read_file_limited(&full, IMAGE_MAX_BYTES).await {
+        Ok((_, true)) => ImageSide::TooLarge((IMAGE_MAX_BYTES + 1) as u64),
+        Ok((b, false)) => ImageSide::Data(b),
+        Err(_) => ImageSide::Missing,
+    }
+}
+
 pub(crate) async fn build_image_diff(
     repo_path: &str,
     file_path: &str,
@@ -1025,24 +1180,23 @@ pub(crate) async fn build_image_diff(
     after_worktree: bool,
 ) -> Option<ImageDiff> {
     let mime = image_mime(file_path)?;
-    let before_raw = match before_spec {
-        Some(spec) => run_git_bytes(repo_path, &["show", spec]).await,
-        None => None,
+    let before = match before_spec {
+        Some(spec) => load_git_image(repo_path, spec).await,
+        None => ImageSide::Missing,
     };
-    let after_raw = if after_worktree {
-        tokio::fs::read(Path::new(repo_path).join(file_path)).await.ok()
+    let after = if after_worktree {
+        load_worktree_image(repo_path, file_path).await
     } else if let Some(spec) = after_spec {
-        run_git_bytes(repo_path, &["show", spec]).await
+        load_git_image(repo_path, spec).await
     } else {
-        None
+        ImageSide::Missing
     };
-    if before_raw.is_none() && after_raw.is_none() {
+    if matches!(before, ImageSide::Missing) && matches!(after, ImageSide::Missing) {
         return None;
     }
-    let before_bytes = before_raw.as_ref().map(|b| b.len() as u64);
-    let after_bytes = after_raw.as_ref().map(|b| b.len() as u64);
-    let too_large = before_raw.as_ref().is_some_and(|b| b.len() > IMAGE_MAX_BYTES)
-        || after_raw.as_ref().is_some_and(|b| b.len() > IMAGE_MAX_BYTES);
+    let before_bytes = before.byte_len();
+    let after_bytes = after.byte_len();
+    let too_large = matches!(before, ImageSide::TooLarge(_)) || matches!(after, ImageSide::TooLarge(_));
     if too_large {
         return Some(ImageDiff {
             before: None,
@@ -1052,10 +1206,13 @@ pub(crate) async fn build_image_diff(
             too_large: true,
         });
     }
-    let to_url = |raw: Option<Vec<u8>>| raw.map(|b| format!("data:{mime};base64,{}", encode_base64(&b)));
+    let to_url = |side: ImageSide| match side {
+        ImageSide::Data(b) => Some(format!("data:{mime};base64,{}", encode_base64(&b))),
+        _ => None,
+    };
     Some(ImageDiff {
-        before: to_url(before_raw),
-        after: to_url(after_raw),
+        before: to_url(before),
+        after: to_url(after),
         before_bytes,
         after_bytes,
         too_large: false,
@@ -1069,8 +1226,8 @@ pub async fn get_working_diff(
     is_untracked: bool,
     ignore_whitespace: bool,
 ) -> Result<DiffResult, String> {
+    let full_path = repo_rel_path(repo_path, file_path)?;
     if is_untracked {
-        let full_path = Path::new(repo_path).join(file_path);
         if full_path.is_dir() {
             // 未追跡のフォルダ (入れ子のリポジトリ等) は中身を読まずにフォルダ内の一覧を示す
             let mut names = Vec::new();
@@ -1114,9 +1271,7 @@ pub async fn get_working_diff(
                 image_diff: None,
             });
         }
-        let bytes = tokio::fs::read(&full_path)
-            .await
-            .map_err(|e| format!("ファイルの読み込みに失敗しました: {e}"))?;
+        let (bytes, _truncated) = read_file_limited(&full_path, UNTRACKED_MAX_BYTES).await?;
 
         if bytes.iter().take(8000).any(|&b| b == 0) {
             let image_diff = build_image_diff(repo_path, file_path, None, None, true).await;
@@ -1156,7 +1311,7 @@ pub async fn get_working_diff(
 
     // ステージ済み / 未ステージのどちらかの差分だけを返す (もう一方へは切り替えない。
     // 切り替えるとラベルと中身が食い違い、hunk 操作も失敗する)
-    let mut args = vec!["diff"];
+    let mut args = vec!["-c", "diff.noprefix=false", "diff", "--no-ext-diff"];
     if staged {
         args.push("--cached");
     }
@@ -1197,6 +1352,7 @@ pub async fn get_commit_file_diff(
     file_path: &str,
     ignore_whitespace: bool,
 ) -> Result<DiffResult, String> {
+    let hash = valid_rev(hash)?;
     let mut args = vec!["show", "-m", "--first-parent"];
     if ignore_whitespace {
         args.push("-w");
@@ -1204,7 +1360,7 @@ pub async fn get_commit_file_diff(
     args.extend(["--format=", hash, "--", file_path]);
     let raw = run_git(repo_path, &args).await?;
 
-    let short = &hash[..hash.len().min(7)];
+    let short: String = hash.chars().take(7).collect();
     let mut res = parse_unified_diff(format!("{short} · {file_path}"), &raw);
     if res.is_binary && image_mime(file_path).is_some() {
         let before = format!("{hash}^:{file_path}");
@@ -1217,6 +1373,26 @@ pub async fn get_commit_file_diff(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_branches_propagates_git_errors() {
+        let dir = std::env::temp_dir().join(format!("sidegit_not_repo_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let res = tauri::async_runtime::block_on(list_branches(dir.to_str().unwrap()));
+        assert!(res.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn valid_rev_rejects_options_and_control_chars() {
+        for bad in ["", "   ", "-f", "--contents=/etc/passwd", "a..b", "main\nfoo", "a b"] {
+            assert!(valid_rev(bad).is_err(), "{bad}");
+        }
+        for ok in ["HEAD", "main", "origin/feature/日本語", "0123456789abcdef"] {
+            assert!(valid_rev(ok).is_ok(), "{ok}");
+        }
+    }
 
     #[test]
     fn streams_git_progress_and_keeps_diagnostics() {

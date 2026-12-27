@@ -31,6 +31,27 @@ const test = base.extend({
       // 待ち時間に頼らず、任意の操作を保留し、別のボタンを押した後で完了させる。
       let diffOpen = false;
       const stashes = { '/alpha': [], '/beta': [] };
+      const repoSettings = {};
+      for (const name of ['alpha', 'beta']) {
+        repoSettings['/' + name] = {
+          localUserName: name + '-user',
+          localUserEmail: name + '@example.com',
+          effectiveUserName: name + '-user',
+          effectiveUserEmail: name + '@example.com',
+          credentialHelper: 'manager-core',
+          fallbackCredentialHelper: null,
+          remotes: [{
+            name: 'origin',
+            url: `https://github.com/org/${name}.git`,
+            provider: 'github',
+            protocol: 'https',
+            credentialKey: 'https://github.com',
+            credentialUsername: name + '-acct',
+            effectiveCredentialUsername: name + '-acct',
+            urlUsername: null,
+          }],
+        };
+      }
       const listeners = new Map();
       const dockStartup = sessionStorage.getItem('dockStartup');
       let dockQueries = 0;
@@ -47,7 +68,7 @@ const test = base.extend({
         },
       };
       window.git = {
-        calls, statuses, pending, hold: null, unknown: [], stashes,
+        calls, statuses, pending, hold: null, unknown: [], stashes, repoSettings,
         search: {}, files: [], remotes: [],
         update: { enabled: true, version: 'v1.0.0', channel: 'stable', applyOnExit: false, phase: '', message: '', ...JSON.parse(sessionStorage.getItem('mockUpdate') || '{}') },
         undo: { hasParent: true, onUpstream: false },
@@ -235,6 +256,21 @@ const test = base.extend({
             } catch {}
             break;
           }
+          case 'repo_get_settings': return structuredClone(repoSettings[repoPath]);
+          case 'repo_save_settings': {
+            const cur = repoSettings[repoPath];
+            cur.localUserName = args.userName ?? null;
+            cur.localUserEmail = args.userEmail ?? null;
+            for (const u of (args.remoteUpdates || [])) {
+              const r = cur.remotes.find(x => x.name === u.name);
+              if (r) {
+                r.url = u.url;
+                r.credentialUsername = u.credentialUsername ?? null;
+              }
+            }
+            return structuredClone(cur);
+          }
+          case 'repo_clear_credential': return 'リセットしました';
           case 'stash_push': break;
           default: window.git.unknown.push(cmd);
         }

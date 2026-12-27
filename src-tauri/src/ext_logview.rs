@@ -1,6 +1,6 @@
 // Feature module: logview - ログ画面 (ブランチを選んで履歴を見る・2 つのブランチを比べる・マージする)
 use crate::ext_branches::parse_track;
-use crate::git::{build_image_diff, image_mime, parse_unified_diff, run_git, run_push, Progress, run_git_output, DiffResult};
+use crate::git::{abort_merge, build_image_diff, image_mime, parse_unified_diff, run_git, run_push, valid_rev, Progress, run_git_output, DiffResult};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -69,15 +69,6 @@ pub struct LvCompare {
 
 const LOG_FORMAT: &str = "--format=%H%x1f%P%x1f%s%x1f%an%x1f%at";
 const COMPARE_LIMIT: &str = "1000";
-
-/// ブランチ名・ハッシュ・ref 名として受け付けられる文字列か (オプションと解釈される "-" 始まりや空白・改行を拒否)
-fn valid_rev(s: &str) -> Result<&str, String> {
-    let t = s.trim();
-    if t.is_empty() || t.starts_with('-') || t.chars().any(|c| c.is_whitespace() || c.is_control()) || t.contains("..") {
-        return Err(format!("ブランチ名またはコミットが不正です: {s}"));
-    }
-    Ok(t)
-}
 
 fn parse_commits(out: &str) -> Vec<LvCommit> {
     out.lines()
@@ -473,6 +464,12 @@ pub async fn lv_merge(repo_path: String, base: String, target: String, method: S
     if run_git(&repo_path, &["rev-parse", "-q", "--verify", &format!("refs/heads/{base}")]).await.is_err() {
         return Err(format!("マージ先 {base} はローカルブランチではありません"));
     }
+    if method == "squash" {
+        let staged = run_git(&repo_path, &["diff", "--cached", "--name-only"]).await?;
+        if !staged.trim().is_empty() {
+            return Err("ステージ済みの変更があるため Squash マージできません。先にコミットするかステージを解除してください".into());
+        }
+    }
     if head_branch(&repo_path).await.as_deref() != Some(base.as_str()) {
         run_git(&repo_path, &["checkout", &base]).await.map_err(|e| format!("{base} に切り替えられませんでした: {e}"))?;
     }
@@ -487,7 +484,7 @@ pub async fn lv_merge(repo_path: String, base: String, target: String, method: S
     };
     if method == "squash" {
         // --squash は変更をステージするだけなので、用意されたメッセージ (SQUASH_MSG) でコミットする
-        let staged = run_git(&repo_path, &["diff", "--cached", "--quiet"]).await.is_err();
+        let staged = !run_git(&repo_path, &["diff", "--cached", "--name-only"]).await?.trim().is_empty();
         if staged {
             return run_git(&repo_path, &["commit", "--no-edit"]).await;
         }
@@ -495,13 +492,10 @@ pub async fn lv_merge(repo_path: String, base: String, target: String, method: S
     Ok(out)
 }
 
-/// マージを中止する (--squash のときは MERGE_HEAD が無いため reset --merge で戻す)
+/// マージを中止する (--squash 中断時のみ reset --merge へフォールバック)
 #[tauri::command]
 pub async fn lv_merge_abort(repo_path: String) -> Result<String, String> {
-    match run_git(&repo_path, &["merge", "--abort"]).await {
-        Ok(o) => Ok(o),
-        Err(_) => run_git(&repo_path, &["reset", "--merge"]).await,
-    }
+    abort_merge(&repo_path).await
 }
 
 /// 現在のブランチを onto の上へリベースする。競合時は "CONFLICT:" で始まるエラー
@@ -695,6 +689,22 @@ added in remote\n  their  100644 8ba3 new.txt\n@@ -0,0 +1 @@\n+n\n";
             let e = lv_merge(repo.clone(), "main".into(), "feat".into(), "merge".into()).await.unwrap_err();
             assert!(e.starts_with("CONFLICT:"), "{e}");
             lv_merge_abort(repo.clone()).await.unwrap();
+
+            // 既存のステージ変更があるときは squash マージを拒否し、非マージ時の abort で消さない
+            std::fs::write(dir.join("staged.txt"), "keep\n").unwrap();
+            sh(&dir, &["add", "staged.txt"]);
+            assert!(lv_merge(repo.clone(), "main".into(), "feat".into(), "squash".into()).await.is_err());
+            assert!(lv_merge_abort(repo.clone()).await.is_err());
+            assert_eq!(sh(&dir, &["diff", "--cached", "--name-only"]).trim(), "staged.txt");
+            sh(&dir, &["rm", "--cached", "-f", "staged.txt"]);
+            let _ = std::fs::remove_file(dir.join("staged.txt"));
+
+            // squash マージ競合時 (MERGE_HEAD なし・SQUASH_MSG あり) は abort できる
+            let e = lv_merge(repo.clone(), "main".into(), "feat".into(), "squash".into()).await.unwrap_err();
+            assert!(e.starts_with("CONFLICT:"), "{e}");
+            assert!(dir.join(".git").join("SQUASH_MSG").is_file());
+            lv_merge_abort(repo.clone()).await.unwrap();
+            assert!(!dir.join(".git").join("SQUASH_MSG").is_file());
         });
         let _ = std::fs::remove_dir_all(&dir);
     }

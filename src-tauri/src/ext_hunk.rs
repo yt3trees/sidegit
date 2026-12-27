@@ -82,6 +82,82 @@ fn parse_diff(raw: &[u8]) -> ParsedDiff {
     ParsedDiff { file_header, hunks }
 }
 
+fn swap_diff_side(line: &[u8], from_prefix: &[u8], to_prefix: &[u8]) -> Vec<u8> {
+    if let Some(rest) = line.strip_prefix(from_prefix) {
+        let mut out = Vec::with_capacity(to_prefix.len() + rest.len());
+        out.extend_from_slice(to_prefix);
+        out.extend_from_slice(rest);
+        return out;
+    }
+    line.to_vec()
+}
+
+/// 新規ファイルの部分アンステージや削除ファイルの部分ステージでは、
+/// git apply が要求する通常の変更ヘッダへ調整する (全体適用時はそのまま維持)。
+fn normalize_partial_header(file_header: &[Vec<u8>], old_count: u32, new_count: u32) -> Vec<Vec<u8>> {
+    let new_partial = old_count > 0 && file_header.iter().any(|h| h.as_slice() == b"--- /dev/null".as_slice());
+    let del_partial = new_count > 0 && file_header.iter().any(|h| h.as_slice() == b"+++ /dev/null".as_slice());
+    if !new_partial && !del_partial {
+        return file_header.to_vec();
+    }
+    let derived_old = if new_partial {
+        file_header
+            .iter()
+            .find(|h| h.starts_with(b"+++ "))
+            .map(|p| {
+                if p.starts_with(b"+++ b/") {
+                    swap_diff_side(p, b"+++ b/", b"--- a/")
+                } else if p.starts_with(b"+++ \"b/") {
+                    swap_diff_side(p, b"+++ \"b/", b"--- \"a/")
+                } else {
+                    swap_diff_side(p, b"+++ ", b"--- ")
+                }
+            })
+    } else {
+        None
+    };
+    let derived_new = if del_partial {
+        file_header
+            .iter()
+            .find(|h| h.starts_with(b"--- "))
+            .map(|p| {
+                if p.starts_with(b"--- a/") {
+                    swap_diff_side(p, b"--- a/", b"+++ b/")
+                } else if p.starts_with(b"--- \"a/") {
+                    swap_diff_side(p, b"--- \"a/", b"+++ \"b/")
+                } else {
+                    swap_diff_side(p, b"--- ", b"+++ ")
+                }
+            })
+    } else {
+        None
+    };
+
+    let mut headers = Vec::with_capacity(file_header.len());
+    for h in file_header {
+        if new_partial && (h.starts_with(b"new file mode ") || h.starts_with(b"index ")) {
+            continue;
+        }
+        if del_partial && (h.starts_with(b"deleted file mode ") || h.starts_with(b"index ")) {
+            continue;
+        }
+        if new_partial && h.as_slice() == b"--- /dev/null".as_slice() {
+            if let Some(ref repl) = derived_old {
+                headers.push(repl.clone());
+                continue;
+            }
+        }
+        if del_partial && h.as_slice() == b"+++ /dev/null".as_slice() {
+            if let Some(ref repl) = derived_new {
+                headers.push(repl.clone());
+                continue;
+            }
+        }
+        headers.push(h.clone());
+    }
+    headers
+}
+
 /// 選択された行だけを含む単一 hunk のパッチを組み立てる。
 /// reverse = false: 未選択の '+' は捨て、未選択の '-' は文脈にする (stage)。
 /// reverse = true : 未選択の '-' は捨て、未選択の '+' は文脈にする (unstage / discard)。
@@ -134,8 +210,9 @@ fn build_patch(
     let src_s = if src_count == 0 { tgt_s.saturating_sub(1) } else { tgt_s.max(1) };
     let (old_s, new_s) = if reverse { (src_s, tgt_s) } else { (tgt_s, src_s) };
 
+    let headers = normalize_partial_header(file_header, old_count, new_count);
     let mut out: Vec<u8> = Vec::new();
-    for h in file_header {
+    for h in &headers {
         out.extend_from_slice(h);
         out.push(b'\n');
     }
@@ -172,7 +249,7 @@ fn base_command(repo_path: &str) -> Command {
 
 fn git_diff_bytes(repo_path: &str, cached: bool, file_path: &str) -> Result<Vec<u8>, String> {
     let mut cmd = base_command(repo_path);
-    cmd.arg("diff");
+    cmd.args(["-c", "diff.noprefix=false", "diff", "--no-ext-diff"]);
     if cached {
         cmd.arg("--cached");
     }
@@ -344,13 +421,51 @@ mod tests {
 
     #[test]
     fn new_file_unstage_partial_start() {
-        let raw = b"--- /dev/null\n+++ b/n\n@@ -0,0 +1,3 @@\n+x\n+y\n+z\n";
+        let raw = b"diff --git a/n b/n\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/n\n@@ -0,0 +1,3 @@\n+x\n+y\n+z\n";
         let p = parse_diff(raw);
         let all = String::from_utf8(build_patch(&p.file_header, &p.hunks[0], None, true).unwrap()).unwrap();
+        assert!(all.contains("--- /dev/null\n"), "{all}");
         assert!(all.contains("@@ -0,0 +1,3 @@"), "{all}");
         let sel: HashSet<usize> = [1].into_iter().collect();
         let part = String::from_utf8(build_patch(&p.file_header, &p.hunks[0], Some(&sel), true).unwrap()).unwrap();
+        assert!(part.contains("--- a/n\n"), "{part}");
+        assert!(!part.contains("--- /dev/null"), "{part}");
+        assert!(!part.contains("new file mode"), "{part}");
         assert!(part.contains("@@ -1,2 +1,3 @@"), "{part}");
+    }
+
+    #[test]
+    fn end_to_end_new_and_deleted_file_partial_and_noprefix() {
+        let dir = std::env::temp_dir().join(format!("sidegit_hunk_newdel_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        sh(&dir, &["init", "-q"]);
+        sh(&dir, &["config", "user.email", "t@t"]);
+        sh(&dir, &["config", "user.name", "t"]);
+        // diff.noprefix=true が設定されていても部分適用が壊れないこと
+        sh(&dir, &["config", "diff.noprefix", "true"]);
+        std::fs::write(dir.join("del.txt"), "a\nb\nc\n").unwrap();
+        sh(&dir, &["add", "del.txt"]);
+        sh(&dir, &["commit", "-qm", "init"]);
+
+        let repo = dir.to_str().unwrap();
+
+        // 新規ファイルの部分アンステージ (+y だけ外す)
+        std::fs::write(dir.join("new.txt"), "x\ny\nz\n").unwrap();
+        sh(&dir, &["add", "new.txt"]);
+        let raw = git_diff_bytes(repo, true, "new.txt").unwrap();
+        let hdr = parse_diff(&raw).hunks[0].header.clone();
+        apply_hunk_blocking(repo, "new.txt", "unstage", 0, &hdr, Some(vec![1])).unwrap();
+        assert_eq!(sh(&dir, &["show", ":new.txt"]), "x\nz\n");
+
+        // 削除ファイルの部分ステージ (-b だけステージ)
+        std::fs::remove_file(dir.join("del.txt")).unwrap();
+        let raw = git_diff_bytes(repo, false, "del.txt").unwrap();
+        let hdr = parse_diff(&raw).hunks[0].header.clone();
+        apply_hunk_blocking(repo, "del.txt", "stage", 0, &hdr, Some(vec![1])).unwrap();
+        assert_eq!(sh(&dir, &["show", ":del.txt"]), "a\nc\n");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn sh(dir: &std::path::Path, args: &[&str]) -> String {

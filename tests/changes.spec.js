@@ -287,3 +287,33 @@ test('別グループを Shift+クリックすると前のグループの選択�
   await expect(page.locator('.file-row.selected')).toHaveCount(1);
   await expect(page.locator('.file-row[data-group="s"].selected')).toHaveCount(1);
 });
+
+test('ステージ済みリネームの解除で元ファイルパスも Git に渡す', async ({ page, app }) => {
+  await page.evaluate(() => {
+    git.statuses['/alpha'].changes = [
+      { path: 'new.txt', origPath: 'old.txt', name: 'new.txt', dir: '', indexStatus: 'R', workStatus: '.' },
+      { path: 'other.txt', name: 'other.txt', dir: '', indexStatus: 'M', workStatus: '.' },
+    ];
+  });
+  await page.locator('#btnRefresh').click();
+  await page.locator('.file-row[data-group="s"]').nth(0).locator('.stage-btn').click();
+  expect(await app.calls('unstage_file')).toEqual([
+    { cmd: 'unstage_file', repoPath: '/alpha', filePath: 'new.txt', origPath: 'old.txt' },
+  ]);
+
+  // 複数選択での一括解除でも元・先の両パスを渡す
+  await page.evaluate(() => {
+    git.statuses['/alpha'].changes = [
+      { path: 'new.txt', origPath: 'old.txt', name: 'new.txt', dir: '', indexStatus: 'R', workStatus: '.' },
+      { path: 'other.txt', name: 'other.txt', dir: '', indexStatus: 'M', workStatus: '.' },
+    ];
+  });
+  await page.locator('#btnRefresh').click();
+  const rows = page.locator('.file-row[data-group="s"]');
+  await rows.nth(0).click({ modifiers: ['Shift'] });
+  await rows.nth(1).click({ modifiers: ['Shift'] });
+  await rows.nth(0).locator('.stage-btn').click();
+  expect(await app.calls('unstage_files')).toEqual([
+    { cmd: 'unstage_files', repoPath: '/alpha', filePaths: ['new.txt', 'old.txt', 'other.txt'] },
+  ]);
+});

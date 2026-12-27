@@ -420,17 +420,26 @@ pub async fn apply_split(
         return Err("ステージまたはブランチが変わりました。再生成してください".into());
     }
     if !omitted.is_empty() {
-        let mut check = vec!["diff", "--name-only", "-z", "--"];
-        check.extend(&omitted);
-        if !run_git(repo, &check).await?.is_empty() {
-            return Err(
-                "解除対象に未ステージの編集があります。部分ステージを保護するため中止しました"
-                    .into(),
-            );
+        for chunk in omitted.chunks(100) {
+            let mut check = vec!["diff", "--name-only", "-z", "--"];
+            check.extend_from_slice(chunk);
+            if !run_git(repo, &check).await?.is_empty() {
+                return Err(
+                    "解除対象に未ステージの編集があります。部分ステージを保護するため中止しました"
+                        .into(),
+                );
+            }
         }
-        let mut args = vec!["reset", "-q", "--"];
-        args.extend(omitted);
-        run_git(repo, &args).await?;
+        for chunk in omitted.chunks(100) {
+            let mut args = if base.is_some() {
+                vec!["reset", "-q", "--"]
+            } else {
+                // 初回コミット (HEAD 不在) では git reset が使えないためインデックスから外す
+                vec!["rm", "--cached", "-q", "--"]
+            };
+            args.extend_from_slice(chunk);
+            run_git(repo, &args).await?;
+        }
     }
     Ok(SplitSnapshot {
         tree: tree.trim().to_owned(),
@@ -463,46 +472,50 @@ pub async fn continue_split(
     {
         return Err(changed.into());
     }
-    let mut before = if let Some(base) = &base {
-        vec!["diff", "--name-only", "--no-renames", base, "HEAD", "--"]
-    } else {
-        vec!["ls-tree", "-r", "--name-only", "HEAD", "--"]
-    };
-    before.extend(&paths);
-    if !run_git(repo, &before).await?.is_empty() {
-        return Err(changed.into());
-    }
-    let mut args = vec![
-        "diff",
-        "--raw",
-        "--no-renames",
-        "--no-abbrev",
-        "-z",
-        "HEAD",
-        &tree,
-        "--",
-    ];
-    args.extend(&paths);
-    let raw = run_git(repo, &args).await?;
-    let mut fields = raw.split_terminator('\0');
-    let mut count = 0;
-    while let Some(header) = fields.next() {
-        let path = fields.next().ok_or(changed)?;
-        let parts: Vec<_> = header.split_whitespace().collect();
-        if parts.len() != 5 || !paths.contains(&path) {
+    for chunk in paths.chunks(100) {
+        let mut before = if let Some(base) = &base {
+            vec!["diff", "--name-only", "--no-renames", base, "HEAD", "--"]
+        } else {
+            vec!["ls-tree", "-r", "--name-only", "HEAD", "--"]
+        };
+        before.extend_from_slice(chunk);
+        if !run_git(repo, &before).await?.is_empty() {
             return Err(changed.into());
         }
-        let meta = std::fs::symlink_metadata(std::path::Path::new(repo).join(path));
-        match (parts[1], meta) {
-            ("000000", Err(e)) if e.kind() == std::io::ErrorKind::NotFound => (),
-            ("100644" | "100755", Ok(m)) if m.is_file() => {
-                if run_git(repo, &["hash-object", "--", path]).await?.trim() != parts[3] {
-                    return Err(changed.into());
-                }
+    }
+    let mut count = 0;
+    for chunk in paths.chunks(100) {
+        let mut args = vec![
+            "diff",
+            "--raw",
+            "--no-renames",
+            "--no-abbrev",
+            "-z",
+            "HEAD",
+            &tree,
+            "--",
+        ];
+        args.extend_from_slice(chunk);
+        let raw = run_git(repo, &args).await?;
+        let mut fields = raw.split_terminator('\0');
+        while let Some(header) = fields.next() {
+            let path = fields.next().ok_or(changed)?;
+            let parts: Vec<_> = header.split_whitespace().collect();
+            if parts.len() != 5 || !paths.contains(&path) {
+                return Err(changed.into());
             }
-            _ => return Err(changed.into()),
+            let meta = std::fs::symlink_metadata(std::path::Path::new(repo).join(path));
+            match (parts[1], meta) {
+                ("000000", Err(e)) if e.kind() == std::io::ErrorKind::NotFound => (),
+                ("100644" | "100755", Ok(m)) if m.is_file() => {
+                    if run_git(repo, &["hash-object", "--", path]).await?.trim() != parts[3] {
+                        return Err(changed.into());
+                    }
+                }
+                _ => return Err(changed.into()),
+            }
+            count += 1;
         }
-        count += 1;
     }
     let status = crate::git::get_repo_status(repo).await?;
     if count != paths.len()
@@ -513,9 +526,11 @@ pub async fn continue_split(
         return Err(changed.into());
     }
     let source = format!("--source={tree}");
-    let mut restore = vec!["restore", "--staged", &source, "--"];
-    restore.extend(paths);
-    run_git(repo, &restore).await?;
+    for chunk in paths.chunks(100) {
+        let mut restore = vec!["restore", "--staged", &source, "--"];
+        restore.extend_from_slice(chunk);
+        run_git(repo, &restore).await?;
+    }
     Ok(())
 }
 

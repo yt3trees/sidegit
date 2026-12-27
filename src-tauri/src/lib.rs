@@ -730,8 +730,12 @@ async fn stage_files(repo_path: String, file_paths: Vec<String>) -> Result<(), S
 }
 
 #[tauri::command]
-async fn unstage_file(repo_path: String, file_path: String) -> Result<(), String> {
-    git::unstage_file(&repo_path, &file_path).await
+async fn unstage_file(
+    repo_path: String,
+    file_path: String,
+    orig_path: Option<String>,
+) -> Result<(), String> {
+    git::unstage_file_with_orig(&repo_path, &file_path, orig_path.as_deref()).await
 }
 
 #[tauri::command]
@@ -1450,6 +1454,25 @@ fn emit_repo_changed_throttled(app: &AppHandle, throttle: &Arc<Mutex<WatchThrott
     }
 }
 
+/// .git 配下の監視除外対象 (lock 一時ファイル / objects / fsmonitor--daemon) かどうかを判定する。
+/// 作業ツリーの Cargo.lock や yarn.lock などは除外しない。
+fn is_git_internal_noise(path: &Path) -> bool {
+    let mut comps = path.components().map(|c| c.as_os_str());
+    if !comps.any(|c| c == ".git") {
+        return false;
+    }
+    let rest: Vec<_> = comps.collect();
+    if rest.is_empty() {
+        return false;
+    }
+    if rest.first().is_some_and(|c| *c == "objects" || *c == "fsmonitor--daemon") {
+        return true;
+    }
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".lock"))
+}
+
 #[tauri::command]
 fn watch_repo(
     app: AppHandle,
@@ -1482,11 +1505,7 @@ fn watch_repo(
             // core.fsmonitor=true では git status のたびに .git/fsmonitor--daemon/ に cookie ファイルが作られるため、
             // これも無視しないと status → 監視イベント → status … と更新が止まらず、結果が表示されない
             let ignored = event.paths.iter().all(|p| {
-                let s = p.to_string_lossy();
-                s.ends_with(".lock")
-                    || s.contains("\\.git\\objects\\")
-                    || s.contains("\\.git\\fsmonitor--daemon")
-                    || checker.is_ignored(p)
+                is_git_internal_noise(p) || checker.is_ignored(p)
             });
             if ignored {
                 return;
@@ -1795,6 +1814,7 @@ pub fn run() {
                 }
                 WindowEvent::CloseRequested { .. } => {
                     save_window_state_now(window.app_handle());
+                    ext_update::apply_on_exit(window.app_handle());
                 }
                 _ => {}
             }
@@ -1982,5 +2002,17 @@ mod app_state_tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn watcher_ignores_only_git_internal_lock_and_noise() {
+        assert!(is_git_internal_noise(Path::new("repo/.git/index.lock")));
+        assert!(is_git_internal_noise(Path::new("repo/.git/refs/heads/main.lock")));
+        assert!(is_git_internal_noise(Path::new("repo/.git/objects/ab/cdef")));
+        assert!(is_git_internal_noise(Path::new("repo/.git/fsmonitor--daemon/cookies/1")));
+        assert!(!is_git_internal_noise(Path::new("repo/Cargo.lock")));
+        assert!(!is_git_internal_noise(Path::new("repo/ui/yarn.lock")));
+        assert!(!is_git_internal_noise(Path::new("repo/.git/HEAD")));
+        assert!(!is_git_internal_noise(Path::new("repo/.git/index")));
     }
 }

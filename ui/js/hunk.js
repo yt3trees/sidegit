@@ -221,7 +221,7 @@
             { label: '変更を破棄', value: true, kind: 'danger' },
           ],
         });
-        if (!ok || !current()) return;
+        if (!ok || !current()) return !current();
       }
 
       try {
@@ -234,13 +234,16 @@
           lines: partial ? req.lines : null,
         });
       } catch (err) {
-        if (current()) showError(err, '適用できませんでした');
-        return;
+        if (current()) {
+          showError(err, '適用できませんでした');
+          return false;
+        }
+        return true;
       }
-      if (repo !== state.currentRepo) return;
+      if (repo !== state.currentRepo) return true;
 
       await refreshAll(true);
-      if (!current()) return; // 別の行を選択済みなら元のハンクへ戻さない。
+      if (!current()) return true; // 別の行を選択済みなら元のハンクへ戻さない。
       const label = { stage: 'ステージしました', unstage: 'ステージを解除しました', discard: '変更を破棄しました' }[req.op];
       showToast(`${partial ? '選択行' : 'ブロック'}を${label}`);
 
@@ -248,7 +251,7 @@
       const f = state.status && state.status.changes.find((c) => c.path === req.path);
       if (!f) {
         await SG.setExpanded(false);
-        return;
+        return true;
       }
       const hasS = f.indexStatus !== '.';
       const hasU = f.workStatus !== '.';
@@ -257,9 +260,10 @@
       else if (group === 'u' && !hasU) group = hasS ? 's' : null;
       if (!group) {
         await SG.setExpanded(false);
-        return;
+        return true;
       }
       await SG.openWorkingDiff(f, group);
+      return true;
     }
 
     window.SideGitHunk = { handle };

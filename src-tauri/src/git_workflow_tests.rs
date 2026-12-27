@@ -146,6 +146,34 @@ fn ai_samples_across_directories_and_tracks_omitted_files() {
     assert!(matches!(result, Err(e) if e.contains("送信しませんでした")));
 }
 
+#[test]
+fn ai_split_works_on_initial_commit_without_head() {
+    let repo = Repo::new();
+    repo.write("a.txt", "first\n");
+    repo.write("b.txt", "second\n");
+    repo.git(&["add", "a.txt", "b.txt"]);
+    let diff = block_on(crate::ext_ai::staged_diff(repo.path())).unwrap();
+    let snap = block_on(crate::ext_ai::apply_split(
+        repo.path().into(),
+        diff.preview_id(),
+        "main".into(),
+        vec![vec!["a.txt".into()]],
+    ))
+    .unwrap();
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "a.txt");
+    assert_eq!(repo.read("b.txt"), "second\n");
+
+    block_on(git::commit_changes(repo.path(), "feat: add a", false)).unwrap();
+    block_on(crate::ext_ai::continue_split(
+        repo.path().into(),
+        "main".into(),
+        snap,
+        vec![vec!["b.txt".into()]],
+    ))
+    .unwrap();
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "b.txt");
+}
+
 impl Drop for Repo {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -241,10 +269,32 @@ fn staged_rename_keeps_the_new_japanese_path() {
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].index_status, "R");
     assert_eq!(files[0].path, dest);
+    assert_eq!(files[0].orig_path.as_deref(), Some("note.txt"));
     block_on(git::commit_changes(r.path(), "名前変更", false)).unwrap();
     let committed = block_on(git::get_commit_files(r.path(), "HEAD")).unwrap();
     assert_eq!(committed[0].path, dest);
     assert_eq!(committed[0].status, "R");
+}
+
+#[test]
+fn staged_rename_unstage_restores_original_path_from_index() {
+    let r = Repo::seeded();
+    r.git(&["mv", "note.txt", "renamed.txt"]);
+    let file = &r.status().changes[0];
+    assert_eq!(file.path, "renamed.txt");
+    assert_eq!(file.orig_path.as_deref(), Some("note.txt"));
+
+    block_on(git::unstage_file_with_orig(
+        r.path(),
+        &file.path,
+        file.orig_path.as_deref(),
+    ))
+    .unwrap();
+
+    let after = r.status().changes;
+    assert!(after.iter().all(|c| !c.staged), "元ファイルの削除がステージに残らないこと: {after:?}");
+    assert!(after.iter().any(|c| c.path == "note.txt" && c.work_status == "D"));
+    assert!(after.iter().any(|c| c.path == "renamed.txt" && c.work_status == "U"));
 }
 
 #[test]
@@ -266,6 +316,27 @@ fn binary_file_has_no_selectable_lines_before_or_after_staging() {
         assert!(diff.is_binary && diff.hunks.is_empty());
         assert_eq!((diff.additions, diff.deletions), (0, 0));
     }
+}
+
+#[test]
+fn working_diff_rejects_paths_outside_repo_and_caps_large_images() {
+    let r = Repo::seeded();
+    for bad in ["../outside.txt", "/etc/passwd", "C:\\Windows\\win.ini", ".."] {
+        assert!(
+            block_on(git::get_working_diff(r.path(), bad, false, true, false)).is_err(),
+            "{bad}"
+        );
+    }
+    // 8MB 超の未追跡画像は本文を読み込まず too_large 扱いになる
+    let mut big = vec![0u8; 8 * 1024 * 1024 + 16];
+    big[..4].copy_from_slice(b"\x89PNG");
+    fs::write(r.0.join("huge.png"), &big).unwrap();
+    let diff = block_on(git::get_working_diff(r.path(), "huge.png", false, true, false)).unwrap();
+    assert!(diff.is_binary);
+    let img = diff.image_diff.expect("image_diff");
+    assert!(img.too_large);
+    assert!(img.after.is_none());
+    assert_eq!(img.after_bytes, Some(big.len() as u64));
 }
 
 #[test]

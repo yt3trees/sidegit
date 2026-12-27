@@ -1,5 +1,5 @@
 // Feature module: file history and blame
-use crate::git::{build_image_diff, image_mime, parse_unified_diff, run_git, DiffResult};
+use crate::git::{build_image_diff, image_mime, parse_unified_diff, repo_rel_path, run_git, valid_rev, DiffResult};
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -141,16 +141,17 @@ pub async fn get_file_commit_diff(
     old_path: Option<String>,
     ignore_whitespace: Option<bool>,
 ) -> Result<DiffResult, String> {
+    let hash = valid_rev(&hash)?;
     let mut args: Vec<&str> = vec!["show", "-m", "--first-parent", "-M"];
     if ignore_whitespace.unwrap_or(false) {
         args.push("-w");
     }
-    args.extend(["--format=", &hash, "--", &file_path]);
+    args.extend(["--format=", hash, "--", &file_path]);
     if let Some(op) = old_path.as_deref() {
         args.push(op);
     }
     let raw = run_git(&repo_path, &args).await?;
-    let short = &hash[..hash.len().min(7)];
+    let short: String = hash.chars().take(7).collect();
     let mut res = parse_unified_diff(format!("{short} · {file_path}"), &raw);
     if res.is_binary && image_mime(&file_path).is_some() {
         let before = format!("{hash}^:{}", old_path.as_deref().unwrap_or(&file_path));
@@ -175,8 +176,12 @@ pub async fn get_file_blame(
         too_large,
     };
 
-    if rev.is_none() {
-        let full = std::path::Path::new(&repo_path).join(&file_path);
+    let full = repo_rel_path(&repo_path, &file_path)?;
+    let rev_clean = match rev.as_deref() {
+        Some(r) => Some(valid_rev(r)?),
+        None => None,
+    };
+    if rev_clean.is_none() {
         if let Ok(meta) = std::fs::metadata(&full) {
             if meta.len() > BLAME_MAX_BYTES {
                 return Ok(empty(false, true));
@@ -185,7 +190,7 @@ pub async fn get_file_blame(
     }
 
     let mut args: Vec<&str> = vec!["blame", "--porcelain"];
-    if let Some(r) = rev.as_deref() {
+    if let Some(r) = rev_clean {
         args.push(r);
     }
     args.push("--");
@@ -248,4 +253,30 @@ pub async fn get_file_blame(
     }
 
     Ok(BlameResult { lines, commits, truncated, binary: false, too_large: false })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_option_injection_in_blame_and_commit_diff() {
+        tauri::async_runtime::block_on(async {
+            assert!(
+                get_file_blame(".".into(), "a.txt".into(), Some("--contents=/etc/passwd".into()))
+                    .await
+                    .is_err()
+            );
+            assert!(
+                get_file_blame(".".into(), "../outside.txt".into(), None)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                get_file_commit_diff(".".into(), "--output=evil".into(), "a.txt".into(), None, None)
+                    .await
+                    .is_err()
+            );
+        });
+    }
 }

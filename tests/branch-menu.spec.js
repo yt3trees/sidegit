@@ -146,3 +146,16 @@ test('削除処理中に移動したら強制削除の再確認を移動先に�
   expect(await page.locator('#modal').isVisible()).toBe(false);
   expect(await app.calls('ext_delete_branch')).toHaveLength(1);
 });
+
+test('ブランチ名変更中に別リポジトリへ移動しても移動先へトーストを出さない', async ({ page, app }) => {
+  await open(page);
+  await item(page, '名前を変更').click();
+  const input = page.locator('.ctxmenu-prompt .prompt-input');
+  await input.fill('dev-renamed');
+  await app.hold('ext_rename_branch');
+  await page.locator('.ctxmenu-prompt .primary').click();
+  await app.wait('ext_rename_branch');
+  await app.select('beta');
+  await app.finish('ext_rename_branch');
+  await expect(page.locator('#toast.success')).toHaveCount(0);
+});

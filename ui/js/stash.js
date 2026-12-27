@@ -252,15 +252,17 @@
     const cache = state.commitFilesCache;
     if (state.commitFilesCache.has(st.sha)) return;
     const repo = state.currentRepo;
+    const version = state.repoVersion;
     try {
       const files = await invoke('get_commit_files', { repoPath: repo, hash: st.sha });
+      if (version !== state.repoVersion) return;
       cache.set(st.sha, files);
     } catch (err) {
-      if (cache !== state.commitFilesCache) return;
+      if (version !== state.repoVersion || cache !== state.commitFilesCache) return;
       cache.set(st.sha, []);
       showError(err);
     }
-    if (repo === state.currentRepo) render();
+    if (version === state.repoVersion) render();
   }
 
   async function openStashFileDiff(st, cf) {
@@ -277,6 +279,7 @@
 
   async function doAction(act, st) {
     const repo = state.currentRepo;
+    const version = state.repoVersion;
     const label = `stash@{${st.index}}`;
     if (act === 'drop') {
       const choice = await askChoice({
@@ -287,19 +290,25 @@
           { label: '削除する', value: 'drop', kind: 'danger' },
         ],
       });
-      if (choice !== 'drop') return;
+      if (choice !== 'drop' || version !== state.repoVersion) return;
     }
     try {
       await invoke(`stash_${act}`, { repoPath: repo, index: st.index, sha: st.sha });
+      if (version !== state.repoVersion) return;
       state.commitFilesCache.delete(st.sha);
       expanded.delete(st.sha);
       await G.refreshAll(true);
+      if (version !== state.repoVersion) return;
       await forceReload();
+      if (version !== state.repoVersion) return;
       const done = { pop: '復元しました (pop)', apply: '適用しました (apply)', drop: '削除しました' }[act];
       showToast(`${label} を${done}`, 'success');
     } catch (err) {
+      if (version !== state.repoVersion) return;
       await G.refreshAll(true).catch(() => {});
+      if (version !== state.repoVersion) return;
       await forceReload();
+      if (version !== state.repoVersion) return;
       const isConflict = /競合|conflict/i.test(String(err));
       showError(err, isConflict ? 'スタッシュの適用で競合が発生しました' : `スタッシュ操作に失敗しました (${act})`);
     }
