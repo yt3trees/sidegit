@@ -215,7 +215,7 @@ const test = base.extend({
           case 'show_log_window':
           case 'cancel_transfer':
           case 'fetch_repo':
-          case 'pull_repo':
+          case 'pull_repo': break;
           case 'load_app_state': {
             try {
               const raw = sessionStorage.getItem('mockAppState');
