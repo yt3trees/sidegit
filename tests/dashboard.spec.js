@@ -36,8 +36,24 @@ test('一括 Fetch 中に一覧を開き直しても再実行を防ぎ、失敗�
   await expect(all).toBeDisabled();
   await app.finish('fetch_repo', 'offline');
   await expect(all).toBeEnabled();
+  await expect(page.locator('#toast')).toHaveClass(/\berror\b/);
   await expect(page.locator('#toastMsg')).toContainText('1 件');
+  await expect(page.locator('#toastMsg')).toContainText('1 件失敗');
   expect((await app.calls('fetch_repo')).map(c => c.repoPath)).toEqual(['/alpha', '/beta']);
+});
+
+test('一括 Fetch で全リポジトリが失敗したら成功ではなくエラー通知を出す', async ({ page, app }) => {
+  await page.locator('#btnRepoPicker').click();
+  await app.hold('fetch_repo');
+  await page.locator('#btnFetchAllRepos').click();
+  await app.wait('fetch_repo');
+  await app.hold('fetch_repo');
+  await app.finish('fetch_repo', 'offline-1');
+  await app.wait('fetch_repo');
+  await app.finish('fetch_repo', 'offline-2');
+  await expect(page.locator('#toast')).toHaveClass(/\berror\b/);
+  await expect(page.locator('#toast')).not.toHaveClass(/\bsuccess\b/);
+  await expect(page.locator('#toastMsg')).toContainText('2 件のリポジトリの fetch に失敗しました');
 });
 
 for (const scenario of ['増加', '減少', '追跡先変更', '通知オフ']) {

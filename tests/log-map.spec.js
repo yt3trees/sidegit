@@ -238,3 +238,14 @@ test('枝分かれが入り組んでいても、分岐元と違うコミット�
   expect(result.twice).toEqual(['m3 m2 f2 f1 m1', 'm3', 'm1']);
   expect(result.mutual).toEqual(['m1', 'a1']);
 });
+
+test('マップカードのエラー表示は HTML/style をエスケープしてそのまま表示する', async ({ page, log }) => {
+  await expand(page, 'main');
+  await log.hold('get_commit_detail');
+  await row(page, '横スクロール').click();
+  await log.wait('get_commit_detail');
+  await log.finish('get_commit_detail', undefined, '<style>body{display:none}</style><img src=x>取得失敗');
+  await expect(card(page).locator('.lvm-card-total')).toContainText('<style>body{display:none}</style>');
+  await expect(card(page).locator('style')).toHaveCount(0);
+  await expect(card(page).locator('img')).toHaveCount(0);
+});

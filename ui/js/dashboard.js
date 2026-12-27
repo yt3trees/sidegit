@@ -80,8 +80,10 @@
       if (window.SideGitTransfers.cancelled(err)) {
         showToast(basename(path) + ' の fetch をキャンセルしました');
         if (path === state.currentRepo) await S.refreshAll(true);
-      } else console.warn('background fetch failed:', path, err);
-      return false;
+        return 'cancelled';
+      }
+      console.warn('background fetch failed:', path, err);
+      return 'error';
     }
     state.lastFetch.set(path, Date.now());
     const before = dash.prevBehind.get(path);
@@ -99,7 +101,7 @@
       dash.prevBehind.set(path, sm.behind);
     }
     if (path === state.currentRepo) S.refreshAll(true).catch(() => {});
-    return true;
+    return 'ok';
   }
 
   // force=true: fetch every repo regardless of last fetch time (manual button)
@@ -109,19 +111,34 @@
     renderRepoStatus();
     const minMs = bgMinutes() * 60 * 1000;
     let done = 0;
+    let failed = 0;
+    let cancelled = 0;
     try {
       for (const p of state.repos.slice()) {
         if (!force && Date.now() - (state.lastFetch.get(p) || 0) < minMs - 5000) continue;
         const sm = dash.summaries.get(p);
         if (sm && sm.error) continue;
         if (done > 0) await wait(STAGGER_MS);
-        if (await fetchOne(p, { notify: true })) done++;
+        const res = await fetchOne(p, { notify: true });
+        if (res === 'ok') done++;
+        else if (res === 'cancelled') cancelled++;
+        else failed++;
       }
     } finally {
       dash.fetching = false;
       renderRepoStatus();
     }
-    if (force) showToast(`${done} 件のリポジトリを fetch しました`, 'success');
+    if (force) {
+      if (failed > 0 && done === 0) {
+        showToast(`${failed} 件のリポジトリの fetch に失敗しました`, 'error');
+      } else if (failed > 0) {
+        showToast(`${done} 件のリポジトリを fetch しました (${failed} 件失敗)`, 'error');
+      } else if (done > 0) {
+        showToast(`${done} 件のリポジトリを fetch しました`, 'success');
+      } else if (cancelled === 0) {
+        showToast('fetch 対象のリポジトリがありません');
+      }
+    }
   }
 
   // 自動 fetch は開いているリポジトリだけを対象にする (全リポジトリはリポジトリ切替の「すべて Fetch」で手動)

@@ -152,3 +152,31 @@ for (const cmd of ['undo_commit_info', 'undo_last_commit']) {
     await expect(page.locator('#toast.success')).toHaveCount(0);
   });
 }
+
+test('amend モードはブランチ切替・リセット・detached checkout で自動解除される', async ({ page, app }) => {
+  await page.evaluate(() => { git.statuses['/alpha'].changes = []; });
+  await page.locator('#btnRefresh').click();
+
+  // 1. ブランチ切替
+  await choose(page, '直前のコミットを修正 (amend)');
+  await expect(page.locator('#amendBanner')).toBeVisible();
+  await page.locator('#btnBranchPicker').click();
+  await page.locator('.branch-option', { hasText: 'dev' }).click();
+  await expect(page.locator('#branchName')).toHaveText('dev');
+  await expect(page.locator('#amendBanner')).toBeHidden();
+  await expect(page.locator('#btnCommit')).toBeDisabled();
+
+  // 2. Soft リセット
+  await choose(page, '直前のコミットを修正 (amend)');
+  await expect(page.locator('#amendBanner')).toBeVisible();
+  await choose(page, '現在のブランチをここへリセット: Soft');
+  await page.locator('#modalButtons .primary').click();
+  await expect(page.locator('#amendBanner')).toBeHidden();
+
+  // 3. detached checkout
+  await choose(page, '直前のコミットを修正 (amend)');
+  await expect(page.locator('#amendBanner')).toBeVisible();
+  await choose(page, 'このコミットをチェックアウト');
+  await page.locator('#modalButtons .primary').click();
+  await expect(page.locator('#amendBanner')).toBeHidden();
+});

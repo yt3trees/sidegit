@@ -64,14 +64,16 @@
   }
   SG.promptText = promptText;
 
-  async function mutate(fn, okMsg, errPrefix) {
+  async function mutate(fn, okMsg, errPrefix, version = state.repoVersion) {
     try {
       await fn();
+      if (version !== state.repoVersion) return false;
       await refreshAll(true);
+      if (version !== state.repoVersion) return false;
       if (okMsg) showToast(okMsg, 'success');
       return true;
     } catch (err) {
-      showError(err, errPrefix);
+      if (version === state.repoVersion) showError(err, errPrefix);
       return false;
     }
   }
@@ -92,12 +94,16 @@
   }
 
   async function addIgnore(pattern) {
+    const repo = state.currentRepo;
+    const version = state.repoVersion;
     try {
-      const added = await invoke('ctx_add_to_gitignore', { repoPath: state.currentRepo, pattern });
+      const added = await invoke('ctx_add_to_gitignore', { repoPath: repo, pattern });
+      if (version !== state.repoVersion) return;
       await refreshAll(true);
+      if (version !== state.repoVersion) return;
       showToast(added ? `.gitignore に追加しました: ${pattern}` : `既に .gitignore にあります: ${pattern}`, added ? 'success' : 'info');
     } catch (err) {
-      showError(err, '.gitignore に追加できませんでした');
+      if (version === state.repoVersion) showError(err, '.gitignore に追加できませんでした');
     }
   }
 
@@ -211,6 +217,8 @@
   // Commit rows
   // -------------------------------------------------------------------------
   async function conflictDialog(kind, label, detail) {
+    const repo = state.currentRepo;
+    const version = state.repoVersion;
     const r = await askChoice({
       title: `${label}で競合が発生しました`,
       message: `${detail.replace(/^CONFLICT:/, '').trim()}\n\n競合を解消してコミットするか、操作を中止 (--abort) してください。`,
@@ -219,24 +227,27 @@
         { label: `${label}を中止`, value: 'abort', kind: 'danger' },
       ],
     });
+    if (version !== state.repoVersion) return;
     if (r === 'abort') {
-      await mutate(() => invoke('ctx_abort_op', { repoPath: state.currentRepo, kind }), `${label}を中止しました`, '中止できませんでした');
+      await mutate(() => invoke('ctx_abort_op', { repoPath: repo, kind }), `${label}を中止しました`, '中止できませんでした', version);
     } else {
       await refreshAll(true);
     }
   }
 
   async function pickOrRevert(c, cmd, kind, label) {
+    const repo = state.currentRepo;
     const version = state.repoVersion;
     const ok = await askChoice({
       title: `${label}しますか?`,
       message: `${c.shortHash}  ${c.subject}\n\n現在のブランチに対して実行します。`,
       buttons: [{ label: 'キャンセル', value: null, autofocus: true }, { label, value: true, kind: 'primary' }],
     });
-    if (!ok) return;
+    if (!ok || version !== state.repoVersion) return;
     try {
-      await invoke(cmd, { repoPath: state.currentRepo, hash: c.hash });
+      await invoke(cmd, { repoPath: repo, hash: c.hash });
       if (version !== state.repoVersion) return;
+      SG.resetHeadState?.();
       await refreshAll(true);
       if (version !== state.repoVersion) return;
       showToast(`${label}しました: ${c.shortHash}`, 'success');
@@ -249,6 +260,8 @@
   }
 
   async function resetTo(c, mode) {
+    const repo = state.currentRepo;
+    const version = state.repoVersion;
     const names = { soft: 'Soft', mixed: 'Mixed', hard: 'Hard' };
     const desc = {
       soft: 'HEAD だけを移動します。変更はステージ済みのまま残ります。',
@@ -263,36 +276,52 @@
         { label: `${names[mode]} リセット`, value: true, kind: mode === 'hard' ? 'danger' : 'primary' },
       ],
     });
-    if (!ok) return;
-    await mutate(() => invoke('ctx_reset_to', { repoPath: state.currentRepo, hash: c.hash, mode }), `${c.shortHash} へリセットしました (${mode})`, 'リセットできませんでした');
+    if (!ok || version !== state.repoVersion) return;
+    await mutate(async () => {
+      await invoke('ctx_reset_to', { repoPath: repo, hash: c.hash, mode });
+      if (version === state.repoVersion) SG.resetHeadState?.();
+    }, `${c.shortHash} へリセットしました (${mode})`, 'リセットできませんでした', version);
   }
 
   async function checkoutDetached(c) {
+    const repo = state.currentRepo;
+    const version = state.repoVersion;
     const ok = await askChoice({
       title: `${c.shortHash} をチェックアウトしますか?`,
       message: `${c.subject}\n\nHEAD が分離 (detached HEAD) 状態になります。ブランチに戻るまで新しいコミットはどのブランチにも属しません。`,
       buttons: [{ label: 'キャンセル', value: null, autofocus: true }, { label: 'チェックアウト', value: true, kind: 'primary' }],
     });
-    if (!ok) return;
-    await mutate(() => invoke('ctx_checkout_detached', { repoPath: state.currentRepo, hash: c.hash }), `${c.shortHash} をチェックアウトしました`, 'チェックアウトできませんでした');
+    if (!ok || version !== state.repoVersion) return;
+    await mutate(async () => {
+      await invoke('ctx_checkout_detached', { repoPath: repo, hash: c.hash });
+      if (version === state.repoVersion) SG.resetHeadState?.();
+    }, `${c.shortHash} をチェックアウトしました`, 'チェックアウトできませんでした', version);
   }
 
   async function branchHere(c) {
+    const repo = state.currentRepo;
+    const version = state.repoVersion;
     const name = await promptText({ title: 'ここからブランチを作成', message: `${c.shortHash}  ${c.subject}\n作成後、そのブランチへ切り替えます。`, placeholder: 'ブランチ名' });
-    if (!name) return;
-    await mutate(() => invoke('ctx_create_branch_at', { repoPath: state.currentRepo, name, hash: c.hash }), `ブランチ ${name} を作成しました`, 'ブランチを作成できませんでした');
+    if (!name || version !== state.repoVersion) return;
+    await mutate(async () => {
+      await invoke('ctx_create_branch_at', { repoPath: repo, name, hash: c.hash });
+      if (version === state.repoVersion) SG.resetHeadState?.();
+    }, `ブランチ ${name} を作成しました`, 'ブランチを作成できませんでした', version);
   }
 
   async function tagHere(c) {
+    const repo = state.currentRepo;
+    const version = state.repoVersion;
     const name = await promptText({ title: 'タグを作成', message: `${c.shortHash}  ${c.subject}`, placeholder: 'タグ名' });
-    if (!name) return;
+    if (!name || version !== state.repoVersion) return;
     const msg = await promptText({ title: 'タグのメッセージ (任意)', message: '入力すると注釈付きタグになります。空のまま OK で軽量タグを作成します。', placeholder: 'メッセージ', allowEmpty: true });
     // 空文字は軽量タグの確定、null はダイアログのキャンセル。
-    if (msg === null) return;
+    if (msg === null || version !== state.repoVersion) return;
     await mutate(
-      () => invoke('ctx_create_tag', { repoPath: state.currentRepo, name, hash: c.hash, message: msg || null }),
+      () => invoke('ctx_create_tag', { repoPath: repo, name, hash: c.hash, message: msg || null }),
       `タグ ${name} を作成しました`,
-      'タグを作成できませんでした'
+      'タグを作成できませんでした',
+      version
     );
   }
 
@@ -305,6 +334,7 @@
       await refreshAll(true);
       if (version === state.repoVersion) showToast(`タグ ${name} を Push しました`, 'success');
     } catch (err) {
+      if (version !== state.repoVersion) return;
       if (window.SideGitTransfers.cancelled(err)) {
         showToast(`タグ ${name} の Push をキャンセルしました`);
       } else {
@@ -314,6 +344,8 @@
   }
 
   async function deleteTag(name) {
+    const repo = state.currentRepo;
+    const version = state.repoVersion;
     const ok = await askChoice({
       title: 'ローカルタグを削除',
       message: `ローカルのタグ「${name}」を削除しますか?`,
@@ -322,11 +354,13 @@
         { label: '削除', value: true, kind: 'danger' },
       ],
     });
-    if (!ok) return;
-    await mutate(() => invoke('ctx_delete_tag', { repoPath: state.currentRepo, name }), `タグ ${name} を削除しました`, 'タグを削除できませんでした');
+    if (!ok || version !== state.repoVersion) return;
+    await mutate(() => invoke('ctx_delete_tag', { repoPath: repo, name }), `タグ ${name} を削除しました`, 'タグを削除できませんでした', version);
   }
 
   async function deleteRemoteTag(name) {
+    const repo = state.currentRepo;
+    const version = state.repoVersion;
     const ok = await askChoice({
       title: 'リモートタグを削除',
       message: `リモートのタグ「${name}」を削除します (git push --delete refs/tags/${name})。\n他のメンバーにも影響します。続けますか?`,
@@ -335,8 +369,8 @@
         { label: 'リモートから削除', value: true, kind: 'danger' },
       ],
     });
-    if (!ok) return;
-    await mutate(() => invoke('ctx_delete_remote_tag', { repoPath: state.currentRepo, name }), `リモートタグ ${name} を削除しました`, 'リモートタグを削除できませんでした');
+    if (!ok || version !== state.repoVersion) return;
+    await mutate(() => invoke('ctx_delete_remote_tag', { repoPath: repo, name }), `リモートタグ ${name} を削除しました`, 'リモートタグを削除できませんでした', version);
   }
 
   function commitMenuItems(c) {

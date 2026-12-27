@@ -1074,6 +1074,7 @@ async function selectRepo(path) {
   if (isModalOpen()) closeModal(null);
   window.SideGitContextMenu?.close();
   window.SideGit?.cancelPrompt?.();
+  window.SideGit?.closeRepoSettings?.();
   if (state.currentRepo) drafts.set(state.currentRepo, $('commitMessage').value);
   state.currentRepo = path;
   window.SideGit.worktreeReset?.();
@@ -1762,6 +1763,14 @@ function exitAmendMode() {
   updateCommitState();
 }
 
+function resetHeadState() {
+  state.amendMode = false;
+  state.commitFilesCache.clear();
+  state.commitDetailCache.clear();
+  state.expandedCommitHash = null;
+  updateCommitState();
+}
+
 async function handleCommit() {
   updateCommitState();
   if ($('btnCommit').disabled) {
@@ -1813,7 +1822,9 @@ const unstageFiles = files => changeStageMany(files, 'unstage_file', 'unstage_fi
 async function changeStage(f, command) {
   const version = state.repoVersion;
   try {
-    await invoke(command, { repoPath: state.currentRepo, filePath: f.path });
+    const args = { repoPath: state.currentRepo, filePath: f.path };
+    if (command === 'unstage_file' && f.origPath) args.origPath = f.origPath;
+    await invoke(command, args);
     if (version !== state.repoVersion) return false;
     await refreshAll(true);
     return version === state.repoVersion;
@@ -1828,9 +1839,14 @@ async function changeStageMany(files, singleCmd, batchCmd) {
   const version = state.repoVersion;
   try {
     if (files.length === 1) {
-      await invoke(singleCmd, { repoPath: state.currentRepo, filePath: files[0].path });
+      const args = { repoPath: state.currentRepo, filePath: files[0].path };
+      if (singleCmd === 'unstage_file' && files[0].origPath) args.origPath = files[0].origPath;
+      await invoke(singleCmd, args);
     } else {
-      await invoke(batchCmd, { repoPath: state.currentRepo, filePaths: files.map((f) => f.path) });
+      const paths = batchCmd === 'unstage_files'
+        ? [...new Set(files.flatMap((f) => (f.origPath ? [f.path, f.origPath] : [f.path])))]
+        : files.map((f) => f.path);
+      await invoke(batchCmd, { repoPath: state.currentRepo, filePaths: paths });
     }
     if (version !== state.repoVersion) return false;
     clearChangeSelection(false);
@@ -2328,13 +2344,20 @@ async function handleDiffRequest(req) {
   if (/^(hist|blame)-/.test(req.action)) { if (window.SideGit.historyRequest) await window.SideGit.historyRequest(req); return; }
   const key = state.selectedDiffKey || '';
   const path = key.startsWith('work:') ? key.slice(7) : null;
+  const shown = state.currentDiff;
+  let restoreDiffId = null;
   // 選択行が先に変わっても別窓には直前の差分が残る。古いボタンで別ファイルを変更しない。
+  // 変更系操作は受理直後に diffId を無効化し、連打による並列実行を防ぐ。
   if (['stage', 'unstage', 'discard', 'hunk-apply'].includes(req.action)) {
-    const shown = state.currentDiff;
     const ctx = shown?.context;
-    if (ctx?.kind !== 'work' || req.diffId !== shown.diffId ||
+    if (ctx?.kind !== 'work' || typeof shown.diffId !== 'number' || req.diffId !== shown.diffId ||
         key !== `work:${ctx.group}:${ctx.path}`) return;
     if (req.action === 'hunk-apply' && (req.path !== ctx.path || req.group !== ctx.group)) return;
+    const saved = shown.diffId;
+    shown.diffId = null;
+    restoreDiffId = () => {
+      if (state.currentDiff === shown && shown.diffId === null) shown.diffId = saved;
+    };
   }
   const findChange = () => (state.status ? state.status.changes.find((c) => c.path === path) : null);
 
@@ -2354,11 +2377,12 @@ async function handleDiffRequest(req) {
     case 'stage':
     case 'unstage': {
       const f = findChange();
-      if (!f) break;
+      if (!f) { restoreDiffId?.(); break; }
       // 操作失敗時や、処理中に別の差分を開いた場合は自動で選択を移さない。
       const current = beginDiffRequest();
       const ok = await (req.action === 'stage' ? stageFile(f) : unstageFile(f));
-      if (!ok || !current()) break;
+      if (!ok) { if (current()) restoreDiffId?.(); break; }
+      if (!current()) break;
       const moved = state.status && state.status.changes.find((c) => c.path === path);
       const staged = req.action === 'stage';
       if (moved && (staged ? moved.indexStatus : moved.workStatus) !== '.') {
@@ -2368,12 +2392,13 @@ async function handleDiffRequest(req) {
     }
     case 'discard': {
       const f = findChange();
-      if (!f || f.workStatus === '!') break;
+      if (!f || f.workStatus === '!') { restoreDiffId?.(); break; }
       const items = navItems();
       const idx = items.findIndex((i) => i.key === key);
       const current = beginDiffRequest();
       const ok = await discardFile(f);
-      if (!ok || !current()) break;
+      if (!ok) { if (current()) restoreDiffId?.(); break; }
+      if (!current()) break;
       const rest = navItems();
       if (rest.length === 0) {
         await setExpanded(false);
@@ -2395,14 +2420,22 @@ async function handleDiffRequest(req) {
       break;
     }
     case 'restore-file': {
-      const shown = state.currentDiff;
       const ctx = shown?.context;
-      if (ctx?.kind !== 'commit' || req.diffId !== shown.diffId || ctx.hash !== req.hash || ctx.path !== req.path) break;
-      await restoreFileAt(req.hash, req.path, req.label || ctx.label);
+      if (ctx?.kind !== 'commit' || typeof shown.diffId !== 'number' || req.diffId !== shown.diffId || ctx.hash !== req.hash || ctx.path !== req.path) break;
+      const saved = shown.diffId;
+      shown.diffId = null;
+      try {
+        await restoreFileAt(req.hash, req.path, req.label || ctx.label);
+      } finally {
+        if (state.currentDiff === shown && shown.diffId === null) shown.diffId = saved;
+      }
       break;
     }
     default:
-      if (window.SideGitHunk) await window.SideGitHunk.handle(req);
+      if (window.SideGitHunk) {
+        const applied = await window.SideGitHunk.handle(req);
+        if (applied === false) restoreDiffId?.();
+      }
       break;
   }
 }
@@ -2959,12 +2992,13 @@ async function handleCheckoutBranch(branch) {
     await invoke('checkout_branch', { repoPath: state.currentRepo, branchName: branch.name, isRemote: branch.isRemote });
     if (version !== state.repoVersion) return;
     state.branches = [];
-    state.commitFilesCache.clear();
-    state.expandedCommitHash = null;
+    resetHeadState();
     await refreshAll(true);
-    showToast(`ブランチを切り替えました: ${branch.name}${choice === 'stash' ? ' (変更は stash に退避済み)' : ''}`, 'success');
+    if (version === state.repoVersion) {
+      showToast(`ブランチを切り替えました: ${branch.name}${choice === 'stash' ? ' (変更は stash に退避済み)' : ''}`, 'success');
+    }
   } catch (err) {
-    showError(err, 'ブランチを切り替えられませんでした');
+    if (version === state.repoVersion) showError(err, 'ブランチを切り替えられませんでした');
   }
 }
 
@@ -2976,11 +3010,11 @@ async function handleCreateBranch(name) {
     await invoke('create_branch', { repoPath: state.currentRepo, newBranchName: name });
     if (version !== state.repoVersion) return;
     state.branches = [];
-    state.commitFilesCache.clear();
+    resetHeadState();
     await refreshAll(true);
-    showToast(`新規ブランチを作成しました: ${name}`, 'success');
+    if (version === state.repoVersion) showToast(`新規ブランチを作成しました: ${name}`, 'success');
   } catch (err) {
-    showError(err, 'ブランチを作成できませんでした');
+    if (version === state.repoVersion) showError(err, 'ブランチを作成できませんでした');
   }
 }
 
@@ -3691,7 +3725,7 @@ async function init() {
 window.SideGit = Object.assign(window.SideGit || {}, {
   invoke, isTauri, listen, state, $, escapeHtml, loadSettings, saveSettings,
   showToast, showError, askChoice, copyText, runBusy, setBusy, basename, relTime,
-  refreshAll, renderAll, selectRepo, enterAmendMode, toggleCommitFiles,
+  refreshAll, renderAll, selectRepo, enterAmendMode, resetHeadState, toggleCommitFiles,
   handleCheckoutBranch, handleCreateBranch, closeBranchPopover, renderGraph, showDiff, restoreFileAt,
   markSelection, beginDiffRequest, hasRepo, updateCommitState, undoLastCommit, openWorkingDiff, setExpanded,
   hasDraft: () => [$('commitMessage').value, ...drafts.values()].some((text) => text.trim()),

@@ -19,10 +19,12 @@
     return parts.length ? `<span class="br-meta">${parts.join('')}</span>` : '';
   }
 
-  async function afterChange(msg) {
+  async function afterChange(msg, version = state.repoVersion) {
+    if (version !== state.repoVersion) return;
     state.commitFilesCache && state.commitFilesCache.clear();
     state.expandedCommitHash = null;
     await G.refreshAll(true);
+    if (version !== state.repoVersion) return;
     if (msg) showToast(msg, 'success');
   }
 
@@ -31,17 +33,22 @@
   }
 
   async function rename(b) {
+    const targetRepo = repo();
+    const version = state.repoVersion;
     const name = await promptName('ブランチ名を変更', `「${b.name}」の新しい名前`, b.name);
-    if (!name || name === b.name) return;
+    if (!name || name === b.name || version !== state.repoVersion) return;
     try {
-      await invoke('ext_rename_branch', { repoPath: repo(), oldName: b.name, newName: name });
-      await afterChange(`ブランチ名を変更しました: ${b.name} → ${name}`);
-    } catch (err) { showError(err, 'ブランチ名を変更できませんでした'); }
+      await invoke('ext_rename_branch', { repoPath: targetRepo, oldName: b.name, newName: name });
+      await afterChange(`ブランチ名を変更しました: ${b.name} → ${name}`, version);
+    } catch (err) {
+      if (version === state.repoVersion) showError(err, 'ブランチ名を変更できませんでした');
+    }
   }
 
   async function del(b) {
     if (b.isCurrent) { showToast('現在のブランチは削除できません', 'error'); return; }
     if (b.isRemote) return delRemote(b);
+    const targetRepo = repo();
     const version = state.repoVersion;
     const ok = await askChoice({
       title: 'ブランチを削除',
@@ -51,11 +58,10 @@
         { label: '削除', value: true, kind: 'danger' },
       ],
     });
-    if (!ok) return;
+    if (!ok || version !== state.repoVersion) return;
     try {
-      await invoke('ext_delete_branch', { repoPath: repo(), name: b.name, force: false });
-      if (version !== state.repoVersion) return;
-      await afterChange(`ブランチを削除しました: ${b.name}`);
+      await invoke('ext_delete_branch', { repoPath: targetRepo, name: b.name, force: false });
+      await afterChange(`ブランチを削除しました: ${b.name}`, version);
     } catch (err) {
       // 移動先に同名のブランチがあっても強制削除を提案しない。
       if (version !== state.repoVersion) return;
@@ -68,11 +74,13 @@
             { label: '強制削除 (-D)', value: true, kind: 'danger' },
           ],
         });
-        if (!force) return;
+        if (!force || version !== state.repoVersion) return;
         try {
-          await invoke('ext_delete_branch', { repoPath: repo(), name: b.name, force: true });
-          await afterChange(`ブランチを強制削除しました: ${b.name}`);
-        } catch (e2) { showError(e2, 'ブランチを削除できませんでした'); }
+          await invoke('ext_delete_branch', { repoPath: targetRepo, name: b.name, force: true });
+          await afterChange(`ブランチを強制削除しました: ${b.name}`, version);
+        } catch (e2) {
+          if (version === state.repoVersion) showError(e2, 'ブランチを削除できませんでした');
+        }
       } else {
         showError(err, 'ブランチを削除できませんでした');
       }
@@ -80,6 +88,8 @@
   }
 
   async function delRemote(b) {
+    const targetRepo = repo();
+    const version = state.repoVersion;
     const ok = await askChoice({
       title: 'リモートブランチを削除',
       message: `リモートの「${b.name}」を削除します (git push --delete)。\nサーバー上のブランチが消え、他のメンバーにも影響します。続けますか?`,
@@ -88,14 +98,17 @@
         { label: 'リモートから削除', value: true, kind: 'danger' },
       ],
     });
-    if (!ok) return;
+    if (!ok || version !== state.repoVersion) return;
     try {
-      await G.runBusy('push', G.$('btnPush'), () => invoke('ext_delete_remote_branch', { repoPath: repo(), name: b.name }));
-      await afterChange(`リモートブランチを削除しました: ${b.name}`);
-    } catch (err) { showError(err, 'リモートブランチを削除できませんでした'); }
+      await G.runBusy('push', G.$('btnPush'), () => invoke('ext_delete_remote_branch', { repoPath: targetRepo, name: b.name }));
+      await afterChange(`リモートブランチを削除しました: ${b.name}`, version);
+    } catch (err) {
+      if (version === state.repoVersion) showError(err, 'リモートブランチを削除できませんでした');
+    }
   }
 
   async function merge(b) {
+    const targetRepo = repo();
     const version = state.repoVersion;
     const cur = state.status && state.status.branch;
     const ok = await askChoice({
@@ -106,11 +119,12 @@
         { label: 'マージ', value: true, kind: 'primary', autofocus: true },
       ],
     });
-    if (!ok) return;
+    if (!ok || version !== state.repoVersion) return;
     try {
-      const out = await invoke('ext_merge_branch', { repoPath: repo(), name: b.name });
+      const out = await invoke('ext_merge_branch', { repoPath: targetRepo, name: b.name });
       if (version !== state.repoVersion) return;
-      await afterChange(/Already up to date|Already up-to-date/i.test(out || '') ? '既に最新です (マージするものはありません)' : `マージしました: ${b.name}`);
+      G.resetHeadState?.();
+      await afterChange(/Already up to date|Already up-to-date/i.test(out || '') ? '既に最新です (マージするものはありません)' : `マージしました: ${b.name}`, version);
     } catch (err) {
       if (version !== state.repoVersion) return;
       const msg = String(err);
@@ -126,11 +140,13 @@
             { label: 'マージを中止', value: 'abort', kind: 'danger' },
           ],
         });
-        if (choice === 'abort') {
+        if (choice === 'abort' && version === state.repoVersion) {
           try {
-            await invoke('ext_merge_abort', { repoPath: repo() });
-            await afterChange('マージを中止しました');
-          } catch (e2) { showError(e2, 'マージを中止できませんでした'); }
+            await invoke('ext_merge_abort', { repoPath: targetRepo });
+            await afterChange('マージを中止しました', version);
+          } catch (e2) {
+            if (version === state.repoVersion) showError(e2, 'マージを中止できませんでした');
+          }
         }
       } else {
         showError(err, 'マージできませんでした');
@@ -139,12 +155,18 @@
   }
 
   async function createFrom(b) {
+    const targetRepo = repo();
+    const version = state.repoVersion;
     const name = await promptName('新規ブランチを作成', `「${b.name}」から作成するブランチ名`, '');
-    if (!name) return;
+    if (!name || version !== state.repoVersion) return;
     try {
-      await invoke('ext_create_branch_from', { repoPath: repo(), newName: name, startPoint: b.name });
-      await afterChange(`新規ブランチを作成しました: ${name}`);
-    } catch (err) { showError(err, 'ブランチを作成できませんでした'); }
+      await invoke('ext_create_branch_from', { repoPath: targetRepo, newName: name, startPoint: b.name });
+      if (version !== state.repoVersion) return;
+      G.resetHeadState?.();
+      await afterChange(`新規ブランチを作成しました: ${name}`, version);
+    } catch (err) {
+      if (version === state.repoVersion) showError(err, 'ブランチを作成できませんでした');
+    }
   }
 
   // 簡易入力ダイアログ (askChoice は入力欄を持たないため専用に用意)

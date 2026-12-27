@@ -112,3 +112,15 @@ test('古い退避処理の完了が移動先の入力フォームを閉じな�
   await expect(page.locator('.stash-msg')).toHaveValue('beta の作業');
   await expect(page.locator('#toast.success')).toHaveCount(0);
 });
+
+test('スタッシュ適用中に別リポジトリへ移動しても移動先で完了トーストを出さない', async ({ page, app }) => {
+  await openList(page);
+  const row = page.locator('.stash-row');
+  await row.hover();
+  await app.hold('stash_pop');
+  await row.locator('[data-act="pop"]').click();
+  await app.wait('stash_pop');
+  await app.select('beta');
+  await app.finish('stash_pop');
+  await expect(page.locator('#toast.success')).toHaveCount(0);
+});

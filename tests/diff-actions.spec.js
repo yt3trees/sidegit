@@ -161,3 +161,15 @@ test('ステージ中に同名ファイルのある別リポジトリへ移っ�
   expect(await app.calls('get_working_diff')).toHaveLength(1);
   await expect(page.locator('.file-row.active')).toHaveCount(0);
 });
+
+test('処理中の同一 diffId 連打で hunk-apply が並列実行されない', async ({ app }) => {
+  const id = (await app.calls('show_diff_window')).at(-1).diff.diffId;
+  await app.hold('hunk_apply');
+  const first = app.emit('diff-request', { ...partial, diffId: id });
+  await app.wait('hunk_apply');
+  // 同じ diffId を連打しても 2 回目は無視される
+  await app.emit('diff-request', { ...partial, diffId: id });
+  await app.finish('hunk_apply');
+  await first;
+  expect(await app.calls('hunk_apply')).toHaveLength(1);
+});

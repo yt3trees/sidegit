@@ -102,9 +102,9 @@
         const f = t.changes.find(c => c.path === path);
         const args = { repoPath: t.path, filePath: path };
         const parts = [];
-        if (f.work === '?') parts.push(['未追跡', 'get_working_diff', { staged: false, isUntracked: true }]);
+        if (f?.work === '?') parts.push(['未追跡', 'get_working_diff', { staged: false, isUntracked: true }]);
         else if (item.start) parts.push(['分岐点から', 'worktree_diff', { start: item.start }]);
-        else {
+        else if (f) {
           if (f.index !== ' ') parts.push(['Staged', 'get_working_diff', { staged: true, isUntracked: false }]);
           if (f.work !== ' ') parts.push(['未ステージ', 'get_working_diff', { staged: false, isUntracked: false }]);
         }

@@ -119,6 +119,14 @@ fn host_of(url: &str) -> Option<Host> {
     let parsed = parse_remote_url(url);
     let host = parsed.host?.to_ascii_lowercase();
     let host = host.split(':').next().unwrap_or_default().to_string();
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+        || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return None;
+    }
     let path = parsed.path?;
     let seg: Vec<String> = path.split('/').filter(|s| !s.is_empty()).map(encode).collect();
     let part = |i: usize| seg.get(i).cloned();
@@ -176,8 +184,14 @@ async fn credential(repo_path: &str, url: &str, host: &Host) -> Option<Credentia
         }
     };
     let path = if parsed.protocol == "https" { parsed.path.unwrap_or(path) } else { path };
+    if name.contains(['\r', '\n', '\0']) || path.contains(['\r', '\n', '\0']) {
+        return None;
+    }
     let mut input = format!("protocol=https\nhost={name}\npath={path}\n");
     if let (Some(user), "https") = (&parsed.url_username, parsed.protocol.as_str()) {
+        if user.contains(['\r', '\n', '\0']) {
+            return None;
+        }
         input.push_str(&format!("username={user}\n"));
     }
     input.push('\n');
@@ -750,7 +764,17 @@ mod tests {
         assert_eq!(host_of("https://dev.azure.com/org/_git/repo"), azure("https://dev.azure.com/org", "repo", "repo"));
         assert_eq!(host_of("https://org.visualstudio.com/DefaultCollection/p/_git/repo"), azure("https://org.visualstudio.com", "p", "repo"));
         assert_eq!(host_of("https://org.visualstudio.com/_git/repo"), azure("https://org.visualstudio.com", "repo", "repo"));
-        for url in ["https://gitlab.com/o/r.git", "https://github.com.evil.example/o/r", "https://dev.azure.com.evil.example/o/p/_git/r", "C:/repo", "https://github.com/o", ""] {
+        for url in [
+            "https://gitlab.com/o/r.git",
+            "https://github.com.evil.example/o/r",
+            "https://dev.azure.com.evil.example/o/p/_git/r",
+            "https://evil.example?.visualstudio.com/_git/r",
+            "https://evil.example#.visualstudio.com/_git/r",
+            "https://evil.example?@github.com/o/r",
+            "C:/repo",
+            "https://github.com/o",
+            "",
+        ] {
             assert_eq!(host_of(url), None, "{url}");
         }
     }

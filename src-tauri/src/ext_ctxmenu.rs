@@ -1,6 +1,6 @@
 // Feature module: ctxmenu - ファイル行 / コミット行のコンテキストメニュー用コマンド
-use crate::git::{run_git, run_git_no_editor, run_push, Progress};
-use std::path::{Component, Path, PathBuf};
+use crate::git::{abort_merge, repo_rel_path, run_git, run_git_no_editor, run_push, Progress};
+use std::path::PathBuf;
 
 fn valid_rev(s: &str) -> Result<(), String> {
     if !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -20,17 +20,7 @@ fn valid_name(s: &str) -> Result<(), String> {
 
 /// リポジトリ内の相対パスだけを受け付ける (絶対パス・ドライブ指定・".." は拒否)
 fn abs_path(repo_path: &str, rel: &str) -> Result<PathBuf, String> {
-    let normalized = rel.replace('/', "\\");
-    if normalized.is_empty() || normalized.contains(':') {
-        return Err("不正なパスです".into());
-    }
-    let ok = Path::new(&normalized)
-        .components()
-        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-    if !ok {
-        return Err("不正なパスです".into());
-    }
-    Ok(PathBuf::from(repo_path).join(normalized))
+    repo_rel_path(repo_path, rel)
 }
 
 #[tauri::command]
@@ -92,7 +82,14 @@ pub fn ctx_add_to_gitignore(repo_path: String, pattern: String) -> Result<bool, 
         return Err("パターンが不正です".into());
     }
     let path = PathBuf::from(&repo_path).join(".gitignore");
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let existing = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            return Err(".gitignore が UTF-8 ではないため自動追記できません。手動で編集してください".into());
+        }
+        Err(e) => return Err(format!(".gitignore の読み込みに失敗しました: {e}")),
+    };
     if existing.lines().any(|l| l.trim() == pattern) {
         return Ok(false);
     }
@@ -229,10 +226,7 @@ pub async fn ctx_revert_commit(repo_path: String, hash: String) -> Result<(), St
 #[tauri::command]
 pub async fn ctx_abort_op(repo_path: String, kind: String) -> Result<(), String> {
     match kind.as_str() {
-        "merge" => match run_git(&repo_path, &["merge", "--abort"]).await {
-            Ok(_) => Ok(()),
-            Err(_) => run_git(&repo_path, &["reset", "--merge"]).await.map(|_| ()),
-        },
+        "merge" => abort_merge(&repo_path).await.map(|_| ()),
         "rebase" => run_git(&repo_path, &["rebase", "--abort"]).await.map(|_| ()),
         "cherry-pick" | "revert" => run_git(&repo_path, &[kind.as_str(), "--abort"]).await.map(|_| ()),
         _ => Err("不正な操作です".into()),
@@ -338,7 +332,7 @@ pub async fn ctx_reset_to(repo_path: String, hash: String, mode: String) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::abs_path;
+    use super::{abs_path, ctx_add_to_gitignore};
 
     #[test]
     fn rejects_paths_outside_repo() {
@@ -346,5 +340,31 @@ mod tests {
             assert!(abs_path("C:\\repo", bad).is_err(), "{bad}");
         }
         assert!(abs_path("C:\\repo", "src/a b.txt").is_ok());
+    }
+
+    #[test]
+    fn add_to_gitignore_creates_and_deduplicates() {
+        let dir = std::env::temp_dir().join(format!("sidegit_gitignore_new_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let repo = dir.to_string_lossy().into_owned();
+        assert_eq!(ctx_add_to_gitignore(repo.clone(), "*.log".into()).unwrap(), true);
+        assert_eq!(ctx_add_to_gitignore(repo, "*.log".into()).unwrap(), false);
+        assert_eq!(std::fs::read_to_string(dir.join(".gitignore")).unwrap(), "*.log\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn add_to_gitignore_preserves_non_utf8_file() {
+        let dir = std::env::temp_dir().join(format!("sidegit_gitignore_nonutf8_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let raw = b"\x82\xa0\r\n*.tmp\r\n";
+        let path = dir.join(".gitignore");
+        std::fs::write(&path, raw).unwrap();
+        let res = ctx_add_to_gitignore(dir.to_string_lossy().into_owned(), "*.log".into());
+        assert!(res.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), raw);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

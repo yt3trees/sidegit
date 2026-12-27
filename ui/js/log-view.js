@@ -725,7 +725,7 @@
           <div class="lv-spacer"></div><button type="button" class="lv-btn icon" id="lvCardClose" title="閉じる (Esc)" aria-label="閉じる">×</button></div>
         <div class="lvm-card-subject">${esc(c ? c.subject : 'コミットはミニ表示から行います。')}</div>
         ${body ? `<pre>${esc(body)}</pre>` : ''}
-        <div class="lvm-card-total">${files ? `${files.length} ファイルを変更${c && c.parents.length > 1 ? ' (最初の親との差分)' : ''}${counted ? ` ${count(sum('additions'), '+', 'lv-added')} ${count(sum('deletions'), '−', 'lv-deleted')}` : ''}` : note || '読み込み中…'}</div>
+        <div class="lvm-card-total">${files ? `${files.length} ファイルを変更${c && c.parents.length > 1 ? ' (最初の親との差分)' : ''}${counted ? ` ${count(sum('additions'), '+', 'lv-added')} ${count(sum('deletions'), '−', 'lv-deleted')}` : ''}` : (note ? esc(note) : '読み込み中…')}</div>
         ${files ? `<div class="lvm-card-files">${files.map((f) => fileRow(f.key, f.status, f.path, `<span class="num">${count(f.additions, '+', 'p')} ${count(f.deletions, '−', 'm')}</span>`)).join('')}</div>` : ''}`;
       place();
     };

@@ -66,19 +66,62 @@ fn classify_provider(host: &str) -> &'static str {
     }
 }
 
+fn is_valid_host_port(host_port: &str) -> bool {
+    if host_port.is_empty() || host_port.contains(['\r', '\n', '\0']) {
+        return false;
+    }
+    let (host, port) = match host_port.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (host_port, None),
+    };
+    if let Some(p) = port {
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+    !host.is_empty()
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && !host.starts_with('-')
+        && !host.ends_with('-')
+        && !host.contains("..")
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+}
+
+fn reject_line_breaks(label: &str, value: &str) -> Result<(), String> {
+    if value.contains(['\r', '\n', '\0']) {
+        return Err(format!("{label} に改行や制御文字は使用できません"));
+    }
+    Ok(())
+}
+
 /// HTTPS / HTTP / SSH リモート URL を解析してプロバイダや credential キーを返す。
 pub(crate) fn parse_remote_url(raw: &str) -> ParsedRemoteUrl {
     let trimmed = raw.trim();
+    if trimmed.contains(['\r', '\n', '\0']) {
+        return ParsedRemoteUrl {
+            provider: "other".to_string(),
+            protocol: "other".to_string(),
+            host: None,
+            path: None,
+            credential_key: None,
+            url_username: None,
+        };
+    }
 
     if let Some((scheme, rest)) = trimmed
         .strip_prefix("https://")
         .map(|r| ("https", r))
         .or_else(|| trimmed.strip_prefix("http://").map(|r| ("http", r)))
     {
-        let (authority, path_part) = match rest.find('/') {
-            Some(idx) => (&rest[..idx], Some(rest[idx + 1..].trim_start_matches('/'))),
-            None => (rest, None),
-        };
+        let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..auth_end];
+        let after_auth = &rest[auth_end..];
+        let path_part = after_auth
+            .strip_prefix('/')
+            .map(|p| p.split(['?', '#']).next().unwrap_or(p).trim_start_matches('/'));
         let (url_username, host_port) = match authority.rsplit_once('@') {
             Some((u, h)) => {
                 let user = u.split(':').next().unwrap_or("").trim();
@@ -91,6 +134,16 @@ pub(crate) fn parse_remote_url(raw: &str) -> ParsedRemoteUrl {
             }
             None => (None, authority),
         };
+        if !is_valid_host_port(host_port) {
+            return ParsedRemoteUrl {
+                provider: "other".to_string(),
+                protocol: scheme.to_string(),
+                host: None,
+                path: None,
+                credential_key: None,
+                url_username: None,
+            };
+        }
         let host_only = host_port
             .split(':')
             .next()
@@ -102,9 +155,7 @@ pub(crate) fn parse_remote_url(raw: &str) -> ParsedRemoteUrl {
             .map(|p| p.trim_end_matches('/').to_string())
             .filter(|p| !p.is_empty());
 
-        let credential_key = if host_port.is_empty() {
-            None
-        } else if host_only == "dev.azure.com" {
+        let credential_key = if host_only == "dev.azure.com" {
             // Azure DevOps は useHttpPath=true が既定のため、組織名込みのキーにする
             if let Some(org) = path.as_deref().and_then(|p| p.split('/').next()).filter(|s| !s.is_empty()) {
                 Some(format!("{}://{}/{}", scheme, host_port, org))
@@ -118,11 +169,7 @@ pub(crate) fn parse_remote_url(raw: &str) -> ParsedRemoteUrl {
         return ParsedRemoteUrl {
             provider,
             protocol: scheme.to_string(),
-            host: if host_port.is_empty() {
-                None
-            } else {
-                Some(host_port.to_string())
-            },
+            host: Some(host_port.to_string()),
             path,
             credential_key,
             url_username,
@@ -130,10 +177,12 @@ pub(crate) fn parse_remote_url(raw: &str) -> ParsedRemoteUrl {
     }
 
     if let Some(rest) = trimmed.strip_prefix("ssh://") {
-        let (authority, path_part) = match rest.find('/') {
-            Some(idx) => (&rest[..idx], Some(rest[idx + 1..].to_string())),
-            None => (rest, None),
-        };
+        let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..auth_end];
+        let after_auth = &rest[auth_end..];
+        let path_part = after_auth
+            .strip_prefix('/')
+            .map(|p| p.split(['?', '#']).next().unwrap_or(p).to_string());
         let (url_username, host_port) = match authority.rsplit_once('@') {
             Some((u, h)) => (
                 Some(u.to_string()).filter(|s| !s.is_empty()),
@@ -141,6 +190,16 @@ pub(crate) fn parse_remote_url(raw: &str) -> ParsedRemoteUrl {
             ),
             None => (None, authority),
         };
+        if !is_valid_host_port(host_port) {
+            return ParsedRemoteUrl {
+                provider: "other".to_string(),
+                protocol: "ssh".to_string(),
+                host: None,
+                path: None,
+                credential_key: None,
+                url_username: None,
+            };
+        }
         let host_only = host_port
             .split(':')
             .next()
@@ -150,11 +209,7 @@ pub(crate) fn parse_remote_url(raw: &str) -> ParsedRemoteUrl {
         return ParsedRemoteUrl {
             provider: classify_provider(&host_only).to_string(),
             protocol: "ssh".to_string(),
-            host: if host_port.is_empty() {
-                None
-            } else {
-                Some(host_port.to_string())
-            },
+            host: Some(host_port.to_string()),
             path: path_part,
             credential_key: None,
             url_username,
@@ -168,7 +223,18 @@ pub(crate) fn parse_remote_url(raw: &str) -> ParsedRemoteUrl {
                 Some((u, h)) => (Some(u.to_string()).filter(|s| !s.is_empty()), h),
                 None => (None, left),
             };
-            let host_lc = host.trim().to_ascii_lowercase();
+            let host_trimmed = host.trim();
+            if !is_valid_host_port(host_trimmed) {
+                return ParsedRemoteUrl {
+                    provider: "other".to_string(),
+                    protocol: "ssh".to_string(),
+                    host: None,
+                    path: None,
+                    credential_key: None,
+                    url_username: None,
+                };
+            }
+            let host_lc = host_trimmed.to_ascii_lowercase();
             let provider = if host_lc.ends_with(".visualstudio.com") || host_lc == "ssh.dev.azure.com" {
                 "azure".to_string()
             } else {
@@ -177,7 +243,7 @@ pub(crate) fn parse_remote_url(raw: &str) -> ParsedRemoteUrl {
             return ParsedRemoteUrl {
                 provider,
                 protocol: "ssh".to_string(),
-                host: Some(host.trim().to_string()).filter(|s| !s.is_empty()),
+                host: Some(host_trimmed.to_string()),
                 path: Some(right.to_string()),
                 credential_key: None,
                 url_username,
@@ -202,10 +268,8 @@ pub(crate) fn strip_https_userinfo(url: &str) -> String {
     let trimmed = url.trim();
     for scheme in ["https://", "http://"] {
         if let Some(rest) = trimmed.strip_prefix(scheme) {
-            let (authority, suffix) = match rest.find('/') {
-                Some(idx) => (&rest[..idx], &rest[idx..]),
-                None => (rest, ""),
-            };
+            let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            let (authority, suffix) = (&rest[..auth_end], &rest[auth_end..]);
             if let Some((_, host_port)) = authority.rsplit_once('@') {
                 if !host_port.is_empty() {
                     return format!("{}{}{}", scheme, host_port, suffix);
@@ -236,7 +300,7 @@ async fn fallback_non_gh_credential_helper(repo_path: &str) -> Option<String> {
 }
 
 async fn effective_credential_helper_for_url(repo_path: &str, url: &str) -> Option<String> {
-    run_git(repo_path, &["config", "--get-urlmatch", "credential.helper", url])
+    run_git(repo_path, &["config", "--get-urlmatch", "--", "credential.helper", url])
         .await
         .ok()
         .and_then(|s| {
@@ -250,9 +314,9 @@ async fn effective_credential_helper_for_url(repo_path: &str, url: &str) -> Opti
 
 async fn git_config_get(repo_path: &str, local_only: bool, key: &str) -> Option<String> {
     let args: Vec<&str> = if local_only {
-        vec!["config", "--local", "--get", key]
+        vec!["config", "--local", "--get", "--", key]
     } else {
-        vec!["config", "--get", key]
+        vec!["config", "--get", "--", key]
     };
     run_git(repo_path, &args)
         .await
@@ -268,10 +332,11 @@ async fn git_config_set_or_unset_local(
 ) -> Result<(), String> {
     let cleaned = value.map(str::trim).filter(|s| !s.is_empty());
     if let Some(v) = cleaned {
-        run_git(repo_path, &["config", "--local", key, v]).await?;
+        reject_line_breaks("設定値", v)?;
+        run_git(repo_path, &["config", "--local", "--", key, v]).await?;
     } else {
         // 既に未設定なら exit code 5 が返るので無視する
-        let _ = run_git(repo_path, &["config", "--local", "--unset-all", key]).await;
+        let _ = run_git(repo_path, &["config", "--local", "--unset-all", "--", key]).await;
     }
     Ok(())
 }
@@ -284,7 +349,7 @@ pub(crate) async fn list_remotes(repo_path: &str) -> Vec<(String, String)> {
         if name.is_empty() {
             continue;
         }
-        let url = run_git(repo_path, &["remote", "get-url", name])
+        let url = run_git(repo_path, &["remote", "get-url", "--", name])
             .await
             .unwrap_or_default()
             .trim()
@@ -376,7 +441,7 @@ pub async fn repo_save_settings(
             return Err(format!("不正なリモート名です: {}", remote_name));
         }
 
-        let current_url = run_git(&repo_path, &["remote", "get-url", remote_name])
+        let current_url = run_git(&repo_path, &["remote", "get-url", "--", remote_name])
             .await
             .unwrap_or_default()
             .trim()
@@ -385,6 +450,10 @@ pub async fn repo_save_settings(
         let mut next_url = upd.url.trim().to_string();
         if next_url.is_empty() {
             return Err(format!("リモート {} の URL を入力してください", remote_name));
+        }
+        reject_line_breaks("リモート URL", &next_url)?;
+        if next_url.starts_with('-') {
+            return Err(format!("不正なリモート URL です: {}", next_url));
         }
 
         let cred_user = upd
@@ -403,7 +472,7 @@ pub async fn repo_save_settings(
         }
 
         if next_url != current_url {
-            run_git(&repo_path, &["remote", "set-url", remote_name, &next_url]).await?;
+            run_git(&repo_path, &["remote", "set-url", "--", remote_name, &next_url]).await?;
         }
 
         let parsed_new = parse_remote_url(&next_url);
@@ -413,9 +482,9 @@ pub async fn repo_save_settings(
         if let (Some(old_k), Some(new_k)) = (&parsed_old.credential_key, &parsed_new.credential_key) {
             if old_k != new_k {
                 let old_cfg = format!("credential.{}.username", old_k);
-                let _ = run_git(&repo_path, &["config", "--local", "--unset-all", &old_cfg]).await;
+                let _ = run_git(&repo_path, &["config", "--local", "--unset-all", "--", &old_cfg]).await;
                 let old_helper_cfg = format!("credential.{}.helper", old_k);
-                let _ = run_git(&repo_path, &["config", "--local", "--unset-all", &old_helper_cfg]).await;
+                let _ = run_git(&repo_path, &["config", "--local", "--unset-all", "--", &old_helper_cfg]).await;
             }
         }
 
@@ -431,15 +500,15 @@ pub async fn repo_save_settings(
                 if let Some(eff_helper) = effective_credential_helper_for_url(&repo_path, &key).await {
                     if is_gh_credential_helper(&eff_helper) {
                         if let Some(fallback) = fallback_non_gh_credential_helper(&repo_path).await {
-                            let _ = run_git(&repo_path, &["config", "--local", "--unset-all", &helper_cfg]).await;
-                            run_git(&repo_path, &["config", "--local", "--add", &helper_cfg, ""]).await?;
-                            run_git(&repo_path, &["config", "--local", "--add", &helper_cfg, &fallback]).await?;
+                            let _ = run_git(&repo_path, &["config", "--local", "--unset-all", "--", &helper_cfg]).await;
+                            run_git(&repo_path, &["config", "--local", "--add", "--", &helper_cfg, ""]).await?;
+                            run_git(&repo_path, &["config", "--local", "--add", "--", &helper_cfg, &fallback]).await?;
                         }
                     }
                 }
             } else {
                 // ローカル固定を解除した場合は、SideGit が設定したローカル helper 上書きも解除してグローバルに戻す
-                let _ = run_git(&repo_path, &["config", "--local", "--unset-all", &helper_cfg]).await;
+                let _ = run_git(&repo_path, &["config", "--local", "--unset-all", "--", &helper_cfg]).await;
             }
         }
     }
@@ -455,6 +524,7 @@ pub async fn repo_clear_credential(
     remote_url: String,
     username: Option<String>,
 ) -> Result<String, String> {
+    reject_line_breaks("リモート URL", &remote_url)?;
     let parsed = parse_remote_url(&remote_url);
     if parsed.protocol != "https" && parsed.protocol != "http" {
         return Err("HTTPS/HTTP リモートのみ認証キャッシュのリセットに対応しています".to_string());
@@ -462,14 +532,18 @@ pub async fn repo_clear_credential(
     let host = parsed
         .host
         .ok_or_else(|| "リモート URL からホスト名を取得できませんでした".to_string())?;
+    reject_line_breaks("ホスト名", &host)?;
 
     let mut payload = format!("protocol={}\nhost={}\n", parsed.protocol, host);
     if let Some(ref path) = parsed.path {
+        reject_line_breaks("パス", path)?;
         payload.push_str(&format!("path={}\n", path));
     }
     if let Some(u) = username.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        reject_line_breaks("ユーザー名", u)?;
         payload.push_str(&format!("username={}\n", u));
     } else if let Some(ref u) = parsed.url_username {
+        reject_line_breaks("ユーザー名", u)?;
         payload.push_str(&format!("username={}\n", u));
     }
     payload.push('\n');
@@ -596,5 +670,41 @@ mod tests {
         assert!(!is_gh_credential_helper("manager-core"));
         assert!(!is_gh_credential_helper("manager"));
         assert!(!is_gh_credential_helper(""));
+    }
+
+    #[test]
+    fn parse_remote_url_separates_query_and_fragment_from_host() {
+        let q = parse_remote_url("https://evil.example?.visualstudio.com/_git/r");
+        assert_eq!(q.provider, "other");
+        assert_eq!(q.host.as_deref(), Some("evil.example"));
+        assert_eq!(q.path, None);
+
+        let f = parse_remote_url("https://evil.example#.visualstudio.com/_git/r");
+        assert_eq!(f.provider, "other");
+        assert_eq!(f.host.as_deref(), Some("evil.example"));
+        assert_eq!(f.path, None);
+
+        let nl = parse_remote_url("https://github.com/o/r\nhost=evil.example");
+        assert_eq!(nl.host, None);
+    }
+
+    #[test]
+    fn clear_credential_rejects_newlines() {
+        tauri::async_runtime::block_on(async {
+            assert!(repo_clear_credential(
+                ".".into(),
+                "https://github.com/org/repo.git".into(),
+                Some("alice\nhost=evil.example".into()),
+            )
+            .await
+            .is_err());
+            assert!(repo_clear_credential(
+                ".".into(),
+                "https://github.com/org/repo.git\r\nhost=evil.example".into(),
+                None,
+            )
+            .await
+            .is_err());
+        });
     }
 }

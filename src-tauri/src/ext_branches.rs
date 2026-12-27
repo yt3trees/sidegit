@@ -61,8 +61,7 @@ pub async fn ext_list_branches(repo_path: String) -> Result<Vec<BranchInfo>, Str
         &repo_path,
         &["for-each-ref", fmt, "refs/heads", "refs/remotes"],
     )
-    .await
-    .unwrap_or_default();
+    .await?;
 
     let mut locals: Vec<BranchInfo> = Vec::new();
     let mut remotes: Vec<BranchInfo> = Vec::new();
@@ -185,15 +184,17 @@ pub async fn ext_delete_branch(repo_path: String, name: String, force: bool) -> 
     }
 }
 
-/// リモートブランチ削除 (`origin/foo` → `git push origin --delete foo`)
+/// リモートブランチ削除 (`origin/foo` → `git push origin --delete refs/heads/foo`)
+/// 同名タグが存在する場合の曖昧さや誤削除を防ぐため `refs/heads/` を明示する。
 #[tauri::command]
 pub async fn ext_delete_remote_branch(repo_path: String, name: String) -> Result<String, String> {
     let (remote, branch) = name
         .split_once('/')
         .ok_or_else(|| "リモートブランチ名が不正です".to_string())?;
-    validate_name(remote)?;
-    validate_name(branch)?;
-    run_git(&repo_path, &["push", remote, "--delete", branch]).await
+    let remote = validate_name(remote)?;
+    let branch = validate_name(branch)?;
+    let refspec = format!("refs/heads/{branch}");
+    run_git(&repo_path, &["push", remote, "--delete", &refspec]).await
 }
 
 #[tauri::command]
@@ -234,4 +235,57 @@ pub async fn ext_merge_branch(repo_path: String, name: String) -> Result<String,
 #[tauri::command]
 pub async fn ext_merge_abort(repo_path: String) -> Result<String, String> {
     run_git(&repo_path, &["merge", "--abort"]).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use std::process::Command;
+
+    fn sh(dir: &Path, args: &[&str]) -> String {
+        let o = Command::new("git").args(args).current_dir(dir).output().unwrap();
+        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).to_string()
+    }
+
+    #[test]
+    fn delete_remote_branch_preserves_same_name_tag() {
+        let dir = std::env::temp_dir().join(format!("sidegit_del_remote_br_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        sh(&dir, &["init", "--bare", "-q", "origin.git"]);
+        sh(&dir, &["clone", "-q", "origin.git", "work"]);
+        let work = dir.join("work");
+        sh(&work, &["config", "user.email", "t@t"]);
+        sh(&work, &["config", "user.name", "t"]);
+        std::fs::write(work.join("a.txt"), "1\n").unwrap();
+        sh(&work, &["add", "a.txt"]);
+        sh(&work, &["commit", "-qm", "init"]);
+        sh(&work, &["branch", "v1"]);
+        sh(&work, &["tag", "v1"]);
+        sh(&work, &["push", "-q", "origin", "refs/heads/v1", "refs/tags/v1"]);
+
+        tauri::async_runtime::block_on(async {
+            ext_delete_remote_branch(work.to_str().unwrap().into(), "origin/v1".into())
+                .await
+                .unwrap();
+        });
+
+        let origin = dir.join("origin.git");
+        let refs = sh(&origin, &["for-each-ref", "--format=%(refname)"]);
+        assert!(!refs.lines().any(|l| l == "refs/heads/v1"), "ブランチは削除されること: {refs}");
+        assert!(refs.lines().any(|l| l == "refs/tags/v1"), "同名タグは残ること: {refs}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ext_list_branches_propagates_git_errors() {
+        let dir = std::env::temp_dir().join(format!("sidegit_ext_br_err_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let res = tauri::async_runtime::block_on(ext_list_branches(dir.to_str().unwrap().into()));
+        assert!(res.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
