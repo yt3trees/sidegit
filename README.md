@@ -6,7 +6,7 @@ SideGit is a compact Git client for Windows that sits beside your editor. Click 
 
 [![Watch the 60-second SideGit demo](video/SideGit.jpg)](https://raw.githubusercontent.com/yt3trees/sidegit/main/video/SideGit.mp4)
 
-The app uses Japanese labels. The one-minute demo shows them in English.
+The demo uses sample data and English labels. The desktop app uses Japanese. [Watch the Japanese demo](https://raw.githubusercontent.com/yt3trees/sidegit/main/video/SideGit-ja.mp4)
 
 ## Make your first commit
 

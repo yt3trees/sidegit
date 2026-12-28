@@ -4,9 +4,9 @@
 
 SideGit は、エディタの横に置いて使う Windows 向けの Git クライアントです。変更一覧でファイルをクリックすると差分が開き、`Esc` で閉じられます。
 
-[![SideGit の紹介動画を見る（60秒）](video/SideGit.jpg)](https://raw.githubusercontent.com/yt3trees/sidegit/main/video/SideGit.mp4)
+[![SideGit の紹介動画を見る（60秒）](video/SideGit-ja.jpg)](https://raw.githubusercontent.com/yt3trees/sidegit/main/video/SideGit-ja.mp4)
 
-アプリの表示は日本語です。紹介動画（60秒）では画面を英訳しています。
+動画ではサンプルデータを使っています。[英語版の動画を見る](https://raw.githubusercontent.com/yt3trees/sidegit/main/video/SideGit.mp4)
 
 ## 最初のコミットまで
 
