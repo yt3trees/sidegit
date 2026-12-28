@@ -1,188 +1,42 @@
-# SideGit - 超軽量 Rust + Tauri v2 Git クライアント
+# SideGit
 
-画面の端にスリムなミニ表示で常駐させ、必要な時だけ差分 (Diff) を横展開できる軽量 Git クライアントです。
+English · [日本語](README-ja.md) · [Download for Windows](https://github.com/yt3trees/sidegit/releases/latest)
 
-## 主な機能
+SideGit is a compact Git client for Windows. Keep the 368 px window beside your editor, click a changed file to open its diff, and press `Esc` to get your workspace back.
 
-- ミニ常駐モード (幅 368px / 最前面固定 Always on Top 切替 / システムトレイ常駐)
-- 画面端に合わせたスマート Diff 展開 (右端に配置していれば左へ、左端に配置していれば右へ展開し、Esc でミニ表示へ復帰)
-- 変更ファイル一覧 (M / U / A / D / R) とワンクリック Add / Unstage、全 Add / 全解除
-- Ctrl+Enter での即時コミット、Push / Pull、Ahead/Behind バッジ表示
-- Pull / Fetch は固定のタイムアウトなしで実行し、経過時間と Git の最新出力を表示。進捗バーの割合は工程ごとに更新
-- 実行中の Pull / Fetch は「キャンセル」で停止可能。停止までに反映された変更は残ります
-- SVG ブランチグラフ & コミットログ
-- コミットログ行クリックで対象ファイル一覧をインライン展開し、ファイルクリックでそのコミットの Diff を表示
-- Unified / Split 差分表示切替 (新規 Untracked ファイルのプレビューにも対応)
-- ファイル保存の自動監視 (notify crate による自動リロード)
-- 複数リポジトリの切り替え・記憶
-- Git Worktree のレビュー・追加・削除
-- GitHub Releases からの自動アップデート
+[![Watch the one-minute SideGit demo](video/SideGit.jpg)](https://raw.githubusercontent.com/yt3trees/sidegit/main/video/SideGit.mp4)
 
-## マップで次にすることを確認する
+[Watch the demo](video/SideGit.mp4) · 60 seconds · The demo uses English labels. The desktop app currently uses Japanese.
 
-ログ画面の「履歴」は過去のコミットを調べる画面、「マップ」は今どこで止まっていて次に何をするかを見る画面です。現在時刻の線の上に開いている PR、下に前回の確認から増えたコミットを表示します。
+## Get started
 
-### PR を要対応の順に見る
+1. On Windows 10 or 11, make sure Git is on your `PATH` and the WebView2 Runtime is installed.
+2. Download `sidegit.exe` from [Releases](https://github.com/yt3trees/sidegit/releases/latest) and run it. No installer is required.
+3. Open a local Git repository. Save a file in your editor and click it in SideGit to review the changes in `Unified` or `Split` view.
+4. Click `+` to stage a file, enter a message, and press `Ctrl+Enter` to commit.
 
-PR を「あなたのレビュー待ち」「あなたの修正待ち」「マージできる」「ほかの人・チェック待ち」に分け、行ごとに次の一手を表示します。その下に、まだ PR のないブランチを並べます。
+To try the interface with sample data, open [ui/index.html](ui/index.html) in a browser from a local checkout.
 
-- 行を押すと、説明、変更ファイル、チェック、レビューの状態を表示します。承認やマージはまだできません。
-- GitHub (github.com) と Azure DevOps に対応し、`origin` を優先して読み取ります。Push / Fetch と同じ資格情報を使い、SSH のリモートでも HTTPS の資格情報が必要です。表示中は約2分ごとに更新します。
-- チーム宛てのレビュー依頼は「あなたのレビュー待ち」に入りません。自分のアカウントを判別できないときは「修正が必要」にまとめます。
-- Azure DevOps のチェック結果は新しい15件まで一覧に表示します。行数は PR のコミットを Fetch 済みのときだけ表示します。
+## Review your work
 
-### 増えた分を見分ける
+- **History** — Press `Ctrl+L` to open the branch graph. Compare a commit with your working tree, or Ctrl-click a second commit to compare two revisions.
+- **Map** — Find pull requests that need your review, check build results, and catch up on commits since your last visit. PRs are supported on GitHub.com and Azure DevOps.
+- **Worktrees** — Inspect changes on other branches without switching your checkout. SideGit flags files edited in multiple worktrees and highlights nearby edits. These are hints, not confirmed conflicts.
 
-新しいコミットをブランチごとに1行へまとめます。行を押すとコミットを開き、コミットを押すと本文と変更ファイルをカードで表示します。統合先のブランチを開くと、マージ済みのブランチはマージの行のすぐ下に並び、マージと分岐元のコミットに線でつながります。
+## Optional AI commit messages
 
-- 「確認済みにする」を押すと区切り線が入り、次からは増えた分を線の上に表示します。件数も増えた分だけを数えます。確認済みのコミットは直近7日分を線の下に薄く残します。
-- 押し間違えたときは、区切り線の「元に戻す」で1つ前の確認の時点に戻せます。記録はリポジトリごとに端末内へ保存します。
-- PR のマージでできたコミット (スカッシュを含む) を押すと、マージ済みの PR の内容を表示します。
-- Git はコミットを作ったブランチを記録しないため、所属ブランチは履歴からの推定です。リベースしたコミットは新着として表示します。
-- 「未Push」はローカルのリモート追跡ブランチで判定します。リモートブランチを1つでも非表示にすると表示しません。
-- 検索と作者の絞り込みは「履歴」で使えます。
+Sign in to Claude Code with a Pro or Max account using `claude auth login`. Stage your changes, click the sparkle icon, and choose a language. Review the draft before committing. With multiple files staged, you can also request a plan for separate commits.
 
-## 履歴から差分を比較する
+**Check for secrets before generating.** SideGit sends Claude the staged diff (summarized above 64 KiB), branch name, prefix, and instructions. History adds the last ten commit subjects. Split suggestions include all staged paths.
 
-- コミット行を右クリックして **作業ツリーと比較** を選ぶと、選んだ時点と現在の作業ファイルを比較できます。ステージ済み・未ステージの変更を含み、未追跡ファイルは除きます。
-- コミットを1件選び、Ctrl を押しながらもう1件クリックします。選んだ行のどちらかを右クリックして **リビジョンの比較** を選ぶと、履歴の下の行から上の行への差分が表示されます。**入れ替える** で方向を反転できます。
+## Build from source
 
-画面下段にファイルごとの拡張子、アクション、追加・削除行数と全体の合計を表示します。行数を数えられないバイナリファイルは「—」で示し、行数の合計から除きます。ファイル名をクリックすると、Unified / Split で差分を確認できます。Esc で差分を閉じ、もう一度 Esc で比較を終了します。
-
-## 直後のコミットを取り消す
-
-通常のコミットが成功すると、通知に **Undo** が10秒間表示されます。押すと変更をステージに残してコミットを取り消し、入力欄が空ならメッセージも戻します。初回コミット、Amend、マージコミット、Detached HEAD は対象外です。ブランチや HEAD が変わった場合、Git 操作中、ローカルのリモート追跡ブランチで Push 済みと判定できる場合は取り消しません。リモートへの問い合わせは行いません。
-
-## Worktree をレビューする
-
-ブランチ名の横にある **2つのフォルダに分岐するアイコン** を押すと、選択中のリポジトリに登録された Worktree が表示されます。Codex / Claude の表示はパスとブランチ名からの推定です。Detached HEAD も選択できます。リポジトリやブランチを切り替えずにファイルを選ぶと、読み取り専用の Diff が開きます。
-
-| タブ | 表示内容 |
-| --- | --- |
-| 未コミット | ステージ済み・未ステージ・未追跡の変更 |
-| コミット | 比較元に含まれないコミット。行を開くと本文、変更ファイル、個別の差分を確認できます |
-| 全差分 | 比較元との共通の分岐点から現在の作業ファイルまでの変更と未追跡ファイル |
-
-比較元はローカルの `main`、`master` を優先し、リモート追跡ブランチも選べます。一覧の更新間隔は表示中が10秒、閉じている間が60秒です。未確認の更新には丸印が付きます。F5 ですぐに再取得できます。
-
-複数の Worktree に同じ相対パスの未コミット変更があると、ミニ表示の Worktree ボタンに **!** が付きます。**変更の重複** を開き、ファイル名を押すと各 Worktree の差分をまとめて読み取り専用で表示します。
-
-- 黄色は同じパス、赤は共通の分岐点からの変更範囲が3行以内に近づいている目安です。実際のマージ結果とは異なることがあります。
-- バックグラウンドの負荷を抑えるため、行の比較は更新ごとに延べ24ファイルまでです。未追跡・バイナリ・比較範囲外のファイルもパスの重複は表示します。
-
-**＋ 追加** では、新しいブランチと作成元、または他の Worktree で使用していないローカルブランチを選び、作成先の絶対パスを指定します。**削除** は確認後に作業フォルダを削除し、ブランチは残します。メイン、現在地、ロック中、変更あり、無視対象ファイルあり、ブランチで保持されていない Detached HEAD は削除できません。強制削除は行いません。
-
-**Explorer** と **VS Code** で選択中のフォルダを開けます。Windows 版では VS Code のユーザー用・システム用の標準インストール先を検索します。
-
-## AI コミットメッセージ生成（任意）
-
-1. 最新の Claude Code CLI を PATH に追加し、端末で `claude auth login` を実行して Claude Pro / Max でログインします。
-2. SideGit で変更をステージし、コミット欄右上の星アイコンを押します。隣のリストアイコンで選んだ `fix(ui):` などのプレフィックスは維持されます。
-3. モデル、言語（既定は日本語）、履歴の利用、カスタム指示を確認し、「生成」を押します。設定はリポジトリごとに端末内に保存されます。指示の例は「件名は50文字以内。互換性に影響がある場合だけ本文に理由を書く」です。
-4. 生成した下書きを確認・編集し、Ctrl+Enter でコミットします。自動コミットは行いません。
-
-### コミットを分割する
-
-2ファイル以上をステージし、星アイコンから **ファイル別にコミット分割を提案** を選んで生成します。通常の送信内容に加え、対象全件のパスを Claude に送ります。フォルダ別集計時は利用できません。リネームは元と先を一組で扱います。
-
-1. 提案から1グループを選び、下書きに反映します。選択外のファイルはステージから外れ、作業フォルダに残ります。解除対象に未ステージの編集がある場合は中止します。
-2. 内容を確認して Ctrl+Enter でコミットします。
-3. **残りの分割案** から次のグループを選びます。再送信はありません。対象の内容が変わった場合やステージ済みの変更がある場合は適用を止めます。残りの案はリポジトリやブランチの切り替え、アプリ終了、× で破棄されます。
-
-モデルは Default（Claude Code のアカウント標準）、Haiku、Sonnet、Opus、カスタム ID（`claude-` で始まる ID）から選択できます。未設定時は Default を使い、以前の選択は維持します。利用できるモデルは契約と CLI のバージョンによって変わります。生成直後の通知と次回の生成画面に CLI が報告した使用モデルを表示します。報告がない場合は「不明」と表示します。
-
-「生成」でステージ済みの差分（最大64 KiB）、ブランチ名、接頭辞、指示を Claude に送ります。履歴の利用が有効な場合は直近10件の件名を送り、その中の本人の件名も文体の参考にします。送信前に機密情報が含まれていないか確認してください。競合中、amend 中、マージなどの操作中は生成できません。
-
-星アイコンを押すと、端末内でステージ済みの変更を調べ、「今回の送信内容」に差分全文・ファイル一覧・ディレクトリ別集計のいずれかと送信する差分のサイズを表示します。「抜粋するファイルと選び方」を開くと対象のパスも確認できます。「生成」を押すまで Claude には送信しません。確認後にステージ内容が変わった場合は、生成画面を開き直してください。
-
-差分が64 KiBを超える場合は自動で要約し、一覧と抜粋を合わせて64 KiB以内に収めます。生成後の通知で集計方法と抜粋件数を確認できます。
-
-- ファイル名と追加・削除行数の一覧が24 KiBを超えると、最上位フォルダ別に集計します。集計も収まらない場合は件数の多いフォルダから載せ、残りはフォルダ数のみ示します。要約時はリネームを削除と追加の2件に数えます。
-- 抜粋は最大12件です。通常のテキストファイル、文書やCSVなど、ロックファイルや生成物などの順に選びます。分類はファイル名とパスによる目安です。バイナリの内容は抜粋しません。
-- 同じ優先度では、各最上位フォルダから変更行数（追加と削除の合計）が多い順に1件ずつ選び、一巡したら次の候補に進みます。大きな差分は先頭部分だけを使うため、重要な変更が下書きから漏れていないか確認してください。
-
-SideGit は Claude Code のログイン状態を確認し、Pro / Max を確認できない場合は生成を中止します。API キーへの自動切り替えはありません。**追加料金を避けるには、Claude 側の有料追加利用を無効にしてください。** [サブスクリプションの利用枠](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan) と [追加利用の管理](https://support.claude.com/en/articles/12429409-manage-usage-credits-for-paid-claude-plans) を参照してください。
-
-## アップデート
-
-[Releases](https://github.com/yt3trees/sidegit/releases) の `sidegit.exe` は、新しい版を自動でダウンロードします。準備ができると通知し、「…」メニューに青い印を付けます。メニューの「アップデート」で変更内容を確認し、「再起動して更新」を押してください。新しい版を起動できなければ、元の版に戻ります。
-
-同じ画面で、チャンネル (Stable / Latest / 無効) の変更と、終了時に適用する設定ができます。手元でビルドした exe と Actions の Artifacts のうち署名鍵なしで作られたものは、自動アップデートの対象外です。
-
-仕組みと公開手順は [docs/auto-update.md](docs/auto-update.md) を参照してください。
-
-## 動作に必要な環境 (Windows)
-
-完成した `sidegit.exe` は単体のポータブル実行ファイルとして自己完結するため、実行先の Windows 10/11 PC には追加のランタイムやインストーラは不要です (OS 標準の WebView2 のみで動作します)。
-
-### 方法A: GitHub Actions で自動ビルドする (手元の PC に Rust 不要)
-
-このリポジトリを GitHub へプッシュすると、`.github/workflows/build.yml` が自動で `sidegit.exe` をビルドし、Actions 画面の Artifacts (`sidegit-windows-portable`) から単体 `.exe` をダウンロードできます。
-
-### 方法B: 手元の PC でローカルビルドする
-
-Node.js やフロントエンドのビルドツールは不要です。以下の 2 つを用意すればビルドできます。
-
-1. Visual Studio C++ Build Tools (MSVC)
-   - Microsoft 公式の「Build Tools for Visual Studio」から「C++ によるデスクトップ開発」ワークロードをインストールしてください。
-2. Rust (rustup)
-   - https://rustup.rs/ から rustup-init.exe をダウンロードして実行し、デフォルト設定でインストールしてください。
-3. Tauri CLI (v2)
-   - Rust インストール後、新しいターミナルを開いて以下を実行します。
+Install the Visual Studio C++ desktop build tools and [Rust](https://rustup.rs/). Run these commands from the repository root.
 
 ```powershell
 cargo install tauri-cli --version "^2"
-```
-
-## 起動とビルド
-
-開発モードで起動する場合:
-
-```powershell
 cargo tauri dev
-```
-
-リリース用の実行ファイル (.exe / インストーラ) をビルドする場合:
-
-```powershell
 cargo tauri build
 ```
 
-ビルドが完了すると `src-tauri/target/release/sidegit.exe` が生成されます。
-
-## UI プレビュー (Rust 未導入時)
-
-`ui/index.html` をそのままブラウザで開くと、デモデータを使ってミニ表示・ログ展開による対象ファイル一覧・Unified/Split Diff の見た目と操作感をプレビューできます。
-
-## UI 回帰テスト
-
-Windows では Node.js 22 と Microsoft Edge を使います。プロジェクトのルートで実行してください。
-
-```powershell
-npm ci            # 初回と package-lock.json の更新時
-npm test          # UI テストを全件実行
-npm run test:ui   # 操作ごとの画面を確認しながら実行
-```
-
-Playwright がメイン画面 (368×760) とログ画面 (1280×800) の HTML を直接開きます。Windows 以外では事前に `npx playwright install chromium` が必要です。
-
-- メイン画面は `tests/fixture.js` で Tauri の呼び出しを記録し、テスト用の応答を返します。ログ画面は同梱のデモデータを使います。実際の Git 操作、Rust 側の処理、OS のウィンドウ制御は対象外です。
-- `tests/ime.spec.js` は変換中のキーイベントを再現し、Enter や Esc で意図しない操作が起きないか確認します。OS の IME や候補ウィンドウ自体は操作しません。
-- 不具合を再現する際は `tests/*.spec.js` に操作手順と期待する表示を追加します。処理中の切り替えは `tests/switch.spec.js` のように `app.hold` → `app.wait` → 別の画面操作 → `app.finish` で応答順を制御できます。
-- 失敗時は `test-results/` 内のスクリーンショットと `trace.zip` を確認してください。`npx playwright show-trace "trace.zip のパス"` で各操作の前後を確認できます。GitHub Actions でも失敗時にこれらを7日間保存します。
-
-## Rust と Git の回帰テスト
-
-Git と Tauri のビルド環境がある Windows で、プロジェクトのルートから実行します。
-
-```powershell
-cargo test --manifest-path src-tauri/Cargo.toml --locked --lib
-```
-
-`src-tauri/src/git_workflow_tests.rs` ではテストごとに一時リポジトリを作り、実際の Git を使って部分ステージ、スタッシュの復元、競合の中断、改名前の履歴などを確認します。外部リモートへの接続は不要です。GitHub Actions では UI と Rust を別々のジョブで実行します。
-
-## ショートカット
-
-- Ctrl+Enter: コミット確定
-- Esc: Diff パネルを閉じてミニ常駐モードへ戻る
-- F5: リポジトリ状態とログを手動更新
+The portable executable is `src-tauri/target/release/sidegit.exe`. For update channels and release signing, see the [update guide](docs/auto-update.md) (Japanese).
