@@ -2,32 +2,40 @@
 
 English · [日本語](README-ja.md) · [Download for Windows](https://github.com/yt3trees/sidegit/releases/latest)
 
-SideGit is a compact Git client for Windows. Keep the 368 px window beside your editor, click a changed file to open its diff, and press `Esc` to get your workspace back.
+SideGit is a compact Git client for Windows that sits beside your editor. Click a changed file to open its diff. Press `Esc` to close it.
 
-[![Watch the one-minute SideGit demo](video/SideGit.jpg)](https://raw.githubusercontent.com/yt3trees/sidegit/main/video/SideGit.mp4)
+[![Watch the 60-second SideGit demo](video/SideGit.jpg)](https://raw.githubusercontent.com/yt3trees/sidegit/main/video/SideGit.mp4)
 
-[Watch the demo](video/SideGit.mp4) · 60 seconds · The demo uses English labels. The desktop app currently uses Japanese.
+The app uses Japanese labels. The one-minute demo shows them in English.
 
-## Get started
+## Make your first commit
 
-1. On Windows 10 or 11, make sure Git is on your `PATH` and the WebView2 Runtime is installed.
-2. Download `sidegit.exe` from [Releases](https://github.com/yt3trees/sidegit/releases/latest) and run it. No installer is required.
-3. Open a local Git repository. Save a file in your editor and click it in SideGit to review the changes in `Unified` or `Split` view.
-4. Click `+` to stage a file, enter a message, and press `Ctrl+Enter` to commit.
+Requires Windows 10 or 11, Git on your `PATH`, and the WebView2 Runtime.
 
-To try the interface with sample data, open [ui/index.html](ui/index.html) in a browser from a local checkout.
+1. Run `sidegit.exe` from [Releases](https://github.com/yt3trees/sidegit/releases/latest). No installer is required.
+2. Drag a local Git repository folder onto SideGit.
+3. Click a changed file. Choose `Unified` for an inline diff or `Split` for a side-by-side view.
+4. Click `+` beside each file you want to stage. Enter a commit message and press `Ctrl+Enter`.
 
-## Review your work
+To explore with sample data, open [ui/index.html](ui/index.html) in a browser from a local checkout.
 
-- **History** — Press `Ctrl+L` to open the branch graph. Compare a commit with your working tree, or Ctrl-click a second commit to compare two revisions.
-- **Map** — Find pull requests that need your review, check build results, and catch up on commits since your last visit. PRs are supported on GitHub.com and Azure DevOps.
-- **Worktrees** — Inspect changes on other branches without switching your checkout. SideGit flags files edited in multiple worktrees and highlights nearby edits. These are hints, not confirmed conflicts.
+## Review changes
 
-## Optional AI commit messages
+Press `Ctrl+L` to open the log.
 
-Sign in to Claude Code with a Pro or Max account using `claude auth login`. Stage your changes, click the sparkle icon, and choose a language. Review the draft before committing. With multiple files staged, you can also request a plan for separate commits.
+| Tab | What you can do |
+| --- | --- |
+| History (履歴) | Right-click a commit to compare it with your working tree. To compare two commits, select one and Ctrl-click the other. |
+| Map (マップ) | See GitHub.com or Azure DevOps pull requests and checks. Click `確認済みにする` to mark current commits as seen. |
+| Compare (比較) | Choose two branches to review the diff before merging. |
 
-**Check for secrets before generating.** SideGit sends Claude the staged diff (summarized above 64 KiB), branch name, prefix, and instructions. History adds the last ten commit subjects. Split suggestions include all staged paths.
+Open **Worktrees** in the main window to inspect other checkouts. SideGit flags nearby edits to the same file across worktrees as potential conflicts.
+
+## Draft commit messages with Claude Code (optional)
+
+Sign in with `claude auth login` using a Pro or Max account. Stage your changes, click the sparkle icon, and choose English or Japanese. Review the draft before committing.
+
+**Check for secrets before generating.** SideGit sends Claude the staged diff, branch name, prefix, and instructions. For diffs over 64 KiB, it sends a summary with selected excerpts. Enabling history adds up to ten recent commit subjects. Requesting a split plan adds all staged file paths.
 
 ## Build from source
 
@@ -35,8 +43,7 @@ Install the Visual Studio C++ desktop build tools and [Rust](https://rustup.rs/)
 
 ```powershell
 cargo install tauri-cli --version "^2"
-cargo tauri dev
-cargo tauri build
+cargo tauri build --no-bundle
 ```
 
-The portable executable is `src-tauri/target/release/sidegit.exe`. For update channels and release signing, see the [update guide](docs/auto-update.md) (Japanese).
+The executable is `src-tauri/target/release/sidegit.exe`. Use `cargo tauri dev` for development. See the [update guide](docs/auto-update.md) (Japanese) for release channels and signing.
