@@ -1,0 +1,214 @@
+name: Build Universal SideGit (macOS)
+
+# Windows 配布 (build.yml) を macOS ランナーの待ち時間で遅らせないため、独立ワークフローとして実行する。
+# macOS アプリはこのワークフローの実行番号 (GITHUB_RUN_NUMBER) で新旧を比べるため、ファイル名を変えないこと。
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # 変更内容の一覧に前のタグからの履歴を使う
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      # 署名鍵がなければ公開せず、自動アップデートが無効のビルドを Artifacts にだけ残す
+      - name: Prepare release identity
+        id: release
+        env:
+          SIDEGIT_UPDATE_PRIVATE_KEY: ${{ secrets.SIDEGIT_UPDATE_PRIVATE_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $config = '{}'
+          $channel = if ($env:GITHUB_REF -match '^refs/tags/v\d+\.\d+\.\d+$') { 'stable' }
+            elseif ($env:GITHUB_REF -eq 'refs/heads/main') { 'latest' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and -not $channel) { throw 'Release tags must look like v1.2.3.' }
+          if ($channel -eq 'stable') { $config = @{ version = $env:GITHUB_REF_NAME.Substring(1) } | ConvertTo-Json -Compress }
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP/tauri.json", $config)
+          if (-not $channel) { return }
+          if ([string]::IsNullOrWhiteSpace($env:SIDEGIT_UPDATE_PRIVATE_KEY)) {
+            if ($channel -eq 'stable') { throw 'SIDEGIT_UPDATE_PRIVATE_KEY is not set.' }
+            Write-Host '::warning::SIDEGIT_UPDATE_PRIVATE_KEY is not set. Skipping the release.'
+            return
+          }
+          $version = if ($channel -eq 'stable') { $env:GITHUB_REF_NAME }
+            else { "Latest #$env:GITHUB_RUN_NUMBER ($($env:GITHUB_SHA.Substring(0, 7)))" }
+          $publicKey = ./scripts/sign-update.ps1 PublicKey
+          "SIDEGIT_UPDATE_PUBLIC_KEY=$publicKey" >> $env:GITHUB_ENV
+          "SIDEGIT_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER" >> $env:GITHUB_ENV
+          "SIDEGIT_VERSION=$version" >> $env:GITHUB_ENV
+          "SIDEGIT_CHANNEL=$channel" >> $env:GITHUB_ENV
+          "channel=$channel" >> $env:GITHUB_OUTPUT
+
+      - name: Build Universal macOS app and DMG
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # 空文字のまま渡すと Tauri CLI の署名判定に影響するため、未設定の変数は削除する
+          foreach ($name in @(
+            'APPLE_CERTIFICATE',
+            'APPLE_CERTIFICATE_PASSWORD',
+            'APPLE_SIGNING_IDENTITY',
+            'APPLE_ID',
+            'APPLE_PASSWORD',
+            'APPLE_TEAM_ID',
+            'APPLE_API_KEY',
+            'APPLE_API_ISSUER',
+            'APPLE_API_KEY_PATH'
+          )) {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+              Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+            }
+          }
+          if (-not $env:APPLE_SIGNING_IDENTITY -and -not $env:APPLE_CERTIFICATE) {
+            $env:APPLE_SIGNING_IDENTITY = '-'
+          }
+          npx --yes "@tauri-apps/cli@2" build --target universal-apple-darwin --bundles app,dmg --config "$env:RUNNER_TEMP/tauri.json"
+          if ($LASTEXITCODE -ne 0) {
+            throw "tauri build failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Package macOS artifacts
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $appDir = 'src-tauri/target/universal-apple-darwin/release/bundle/macos'
+          $appPath = Join-Path $appDir 'SideGit.app'
+          if (-not (Test-Path -LiteralPath $appPath)) {
+            throw "App bundle not found: $appPath"
+          }
+          $dmg = Get-ChildItem -Path 'src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg' -File | Select-Object -First 1
+          if (-not $dmg) {
+            throw 'DMG bundle not found under src-tauri/target/universal-apple-darwin/release/bundle/dmg/'
+          }
+          New-Item -ItemType Directory -Force dist-macos | Out-Null
+          $env:COPYFILE_DISABLE = '1'
+          tar -czf dist-macos/SideGit-macos-universal.app.tar.gz -C $appDir SideGit.app
+          if ($LASTEXITCODE -ne 0) {
+            throw "tar failed with exit code $LASTEXITCODE"
+          }
+          Copy-Item -LiteralPath $dmg.FullName -Destination dist-macos/SideGit-macos-universal.dmg
+
+      - name: Upload macOS universal artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sidegit-macos-universal
+          path: |
+            dist-macos/SideGit-macos-universal.dmg
+            dist-macos/SideGit-macos-universal.app.tar.gz
+          if-no-files-found: error
+
+      - name: Sign macOS update manifest
+        if: steps.release.outputs.channel
+        env:
+          SIDEGIT_UPDATE_PRIVATE_KEY: ${{ secrets.SIDEGIT_UPDATE_PRIVATE_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = if ($env:SIDEGIT_CHANNEL -eq 'stable') { $env:GITHUB_REF_NAME } else { 'latest' }
+          $previous = git tag --list 'v*' --sort=-v:refname | Where-Object { $_ -ne $tag } | Select-Object -First 1
+          $range = if ($previous) { "$previous..HEAD" } else { 'HEAD' }
+          $notes = @(git log $range -n 50 --no-merges '--pretty=format:- %s') -join "`n"
+          if (-not $notes) { $notes = "- $(git log -1 --pretty=%s)" }
+          $manifest = [ordered]@{
+            schema  = 1
+            version = $env:SIDEGIT_VERSION
+            channel = $env:SIDEGIT_CHANNEL
+            build   = [long]$env:SIDEGIT_BUILD_NUMBER
+            tag     = $tag
+            asset   = 'SideGit-macos-universal.app.tar.gz'
+            size    = (Get-Item dist-macos/SideGit-macos-universal.app.tar.gz).Length
+            sha256  = (Get-FileHash dist-macos/SideGit-macos-universal.app.tar.gz -Algorithm SHA256).Hash.ToLowerInvariant()
+            notes   = $notes
+          }
+          [IO.File]::WriteAllText("$PWD/dist-macos/update-macos.json", ($manifest | ConvertTo-Json -Compress))
+          [IO.File]::WriteAllText("$PWD/dist-macos/notes.md", $notes)
+          ./scripts/sign-update.ps1 Sign -Path "$PWD/dist-macos/update-macos.json"
+
+      - name: Publish macOS release
+        if: steps.release.outputs.channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stable = $env:SIDEGIT_CHANNEL -eq 'stable'
+          $tag = if ($stable) { $env:GITHUB_REF_NAME } else { 'latest' }
+          $title = if ($stable) { $tag } else { 'Latest Build' }
+          $kind = if ($stable) { '--latest' } else { '--prerelease' }
+          if (-not $stable) {
+            # Windows 側の新しいビルドが既に latest を進めていた場合でもタグは巻き戻さない
+            git fetch origin '+refs/tags/latest:refs/tags/latest-remote' 2>$null
+            $remoteSha = if ($LASTEXITCODE -eq 0) { (git rev-parse refs/tags/latest-remote 2>$null).Trim() } else { '' }
+            if ($remoteSha -and $remoteSha -ne $env:GITHUB_SHA) {
+              git merge-base --is-ancestor $env:GITHUB_SHA $remoteSha 2>$null
+              if ($LASTEXITCODE -eq 0) {
+                Write-Host "Skipping stale macOS latest publish ($($env:GITHUB_SHA)) because latest is already at $remoteSha."
+                return
+              }
+            }
+            if ($remoteSha -ne $env:GITHUB_SHA) {
+              git tag -f latest $env:GITHUB_SHA
+              if ($LASTEXITCODE -ne 0) { throw 'git tag failed' }
+              git push -f origin refs/tags/latest
+              if ($LASTEXITCODE -ne 0) { throw 'git push tag failed' }
+            }
+          }
+          $assets = @(
+            'dist-macos/SideGit-macos-universal.dmg',
+            'dist-macos/SideGit-macos-universal.app.tar.gz',
+            'dist-macos/update-macos.json',
+            'dist-macos/update-macos.json.sig'
+          )
+          $uploadAll = {
+            # アプリが先に見る更新情報を最後に置き換える
+            foreach ($asset in $assets) {
+              gh release upload $tag $asset --clobber
+              if ($LASTEXITCODE -ne 0) { throw "gh release upload failed for $asset" }
+            }
+          }
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            & $uploadAll
+          } else {
+            gh release create $tag @assets $kind --title $title --notes-file dist-macos/notes.md
+            if ($LASTEXITCODE -ne 0) {
+              # 同時に Windows 側がリリースを作成した場合はアップロードへフォールバックする
+              gh release view $tag 2>$null | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
+              & $uploadAll
+            }
+          }

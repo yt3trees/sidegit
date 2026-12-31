@@ -20,7 +20,7 @@
 | Stable | `v1.2.3` 形式のタグの push |
 | Latest | `main` への push |
 
-新旧は、両チャンネルおよび両プラットフォーム共通の GitHub Actions の実行番号で比べます。チャンネルを切り替えても、より新しい番号の版が公開されるまで更新しません。`.github/workflows/build.yml` の名前を変えると番号が1に戻るため、変えないでください。
+新旧は、各プラットフォームのワークフロー実行番号 (`GITHUB_RUN_NUMBER`) で比べます。チャンネルを切り替えても、より新しい番号の版が公開されるまで更新しません。Windows 用 (`.github/workflows/build.yml`) と macOS 用 (`.github/workflows/build-macos.yml`) は独立して公開されるため、macOS ランナーの待ち時間で Windows 版の配布が遅れることはありません。どちらのワークフローも名前を変えると実行番号が1に戻るため、変えないでください。
 
 設定やログの保存先は次のとおりです。
 
@@ -37,7 +37,7 @@
 | macOS | `SideGit-macos-universal.app.tar.gz` | 自動アップデート用 Universal app アーカイブ |
 | macOS | `update-macos.json` / `update-macos.json.sig` | 更新マニフェストと署名 (`asset` フィールドを含む) |
 
-`publish-release` ジョブでは、クライアントが未アップロードのバイナリを参照しないよう、バイナリ (`sidegit.exe`、`SideGit-macos-universal.dmg`、`SideGit-macos-universal.app.tar.gz`) を先にアップロードし、更新マニフェストと署名を最後にアップロードします。
+各ワークフローでは、クライアントが未アップロードのバイナリを参照しないよう、バイナリ (`sidegit.exe` または `SideGit-macos-universal.dmg`・`SideGit-macos-universal.app.tar.gz`) を先にアップロードし、更新マニフェストと署名を最後にアップロードします。
 
 ## 初回の準備 (署名鍵の登録)
 
