@@ -83,7 +83,11 @@
   // -------------------------------------------------------------------------
   const joinAbs = (rel) => {
     const base = state.currentRepo.replace(/[\\/]+$/, '');
-    return `${base}\\${rel.replace(/\//g, '\\')}`;
+    const isPosix = base.startsWith('/') || (base.includes('/') && !base.includes('\\'));
+    if (isPosix) {
+      return `${base}/${String(rel).replace(/\\/g, '/').replace(/^\/+/, '')}`;
+    }
+    return `${base}\\${String(rel).replace(/\//g, '\\').replace(/^\\+/, '')}`;
   };
 
   // .gitignore のパターンとして特別な意味を持つ文字をエスケープする (ファイル名をそのまま一致させる)
@@ -160,7 +164,7 @@
     if (typeof SG.openBlame === 'function') items.push({ label: 'Blame', action: () => SG.openBlame(path) });
     items.push({ separator: true });
     items.push({
-      label: 'エクスプローラーで表示',
+      label: SG.isMac ? 'Finder で表示' : 'エクスプローラーで表示',
       action: () => invoke('ctx_reveal_in_explorer', { repoPath: state.currentRepo, filePath: path }).catch((e) => showError(e)),
     });
     items.push({
@@ -203,7 +207,7 @@
     items.push(
       { separator: true },
       {
-        label: 'エクスプローラーで表示',
+        label: SG.isMac ? 'Finder で表示' : 'エクスプローラーで表示',
         action: () => invoke('ctx_reveal_in_explorer', { repoPath: state.currentRepo, filePath: path }).catch((e) => showError(e)),
       },
       { separator: true },

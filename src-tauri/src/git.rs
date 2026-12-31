@@ -224,10 +224,20 @@ fn git_result(output: std::process::Output) -> Result<String, String> {
 }
 
 fn split_path_parts(rel_path: &str) -> (String, String) {
-    let normalized = rel_path.replace('/', "\\");
-    match normalized.rsplit_once('\\') {
-        Some((dir, name)) => (name.to_string(), dir.to_string()),
-        None => (normalized, String::new()),
+    #[cfg(windows)]
+    {
+        let normalized = rel_path.replace('/', "\\");
+        match normalized.rsplit_once('\\') {
+            Some((dir, name)) => (name.to_string(), dir.to_string()),
+            None => (normalized, String::new()),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        match rel_path.rsplit_once('/') {
+            Some((dir, name)) => (name.to_string(), dir.to_string()),
+            None => (rel_path.to_string(), String::new()),
+        }
     }
 }
 
@@ -578,13 +588,14 @@ async fn read_progress(
 
 async fn run_transfer(repo_path: &str, args: &[&str], progress: Progress) -> Result<String, String> {
     use std::process::Stdio;
-    let mut child = git_command(repo_path, args, true, true)
-        .stdin(Stdio::null())
+    let mut cmd = git_command(repo_path, args, true, true);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::transfer_job::configure_command(&mut cmd);
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("git コマンドの実行に失敗しました: {e}"))?;
-    #[cfg(windows)]
     let _job = match crate::transfer_job::Job::attach(&child) {
         Ok(job) => {
             let _ = progress.send(TransferEvent::Ready { id: job.0 });
@@ -601,8 +612,10 @@ async fn run_transfer(repo_path: &str, args: &[&str], progress: Progress) -> Res
     }));
     let mut output = child.wait_with_output().await.map_err(|e| e.to_string())?;
     output.stderr = reader.await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    let cancelled = _job.as_ref().is_some_and(|j| crate::transfer_job::was_cancelled(j.0));
     #[cfg(windows)]
-    if output.status.code() == Some(crate::transfer_job::CANCELLED as i32) {
+    let cancelled = cancelled || output.status.code() == Some(crate::transfer_job::CANCELLED as i32);
+    if cancelled {
         return Err("TRANSFER_CANCELLED".into());
     }
     git_result(output)

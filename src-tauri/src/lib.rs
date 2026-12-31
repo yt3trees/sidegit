@@ -2,7 +2,7 @@ mod git;
 mod ext_ai;
 #[cfg(test)]
 mod git_workflow_tests;
-#[cfg(windows)]
+mod mac_native;
 mod transfer_job;
 mod ext_hunk;
 mod ext_stash;
@@ -684,7 +684,11 @@ fn platform_get_autostart() -> Result<bool, String> {
     {
         return win_native::get_autostart_enabled();
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        return mac_native::get_autostart_enabled();
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         Ok(false)
     }
@@ -695,10 +699,30 @@ fn platform_set_autostart(enabled: bool) -> Result<bool, String> {
     {
         return win_native::set_autostart_enabled(enabled);
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        return mac_native::set_autostart_enabled(enabled);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = enabled;
         Err("この OS ではスタートアップ登録に対応していません".to_string())
+    }
+}
+
+#[tauri::command]
+fn get_platform() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "macos"
+    }
+    #[cfg(windows)]
+    {
+        "windows"
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        "linux"
     }
 }
 
@@ -801,10 +825,7 @@ async fn pull_repo(repo_path: String, progress: git::Progress, mode: Option<Stri
 
 #[tauri::command]
 fn cancel_transfer(job_id: u32) -> Result<(), String> {
-    #[cfg(windows)]
-    return transfer_job::cancel(job_id).map_err(|e| e.to_string());
-    #[cfg(not(windows))]
-    Err(format!("この環境では操作 {job_id} を中止できません"))
+    transfer_job::cancel(job_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -884,8 +905,9 @@ fn position_diff_adjacent(app: &AppHandle, side: Option<String>) -> Result<Strin
     let mut target_x = main_x - diff_w;
 
     if let Ok(Some(monitor)) = main_win.current_monitor() {
-        let mon_x = monitor.position().x as f64 / scale;
-        let mon_w = monitor.size().width as f64 / scale;
+        let wa = monitor.work_area();
+        let mon_x = wa.position.x as f64 / scale;
+        let mon_w = wa.size.width as f64 / scale;
         let center_x = main_x + main_w / 2.0;
 
         if chosen == "auto" {
@@ -1037,12 +1059,11 @@ fn dock_window_internal(
     };
 
     if let Ok(Some(monitor)) = window.current_monitor() {
-        let m_pos = monitor.position();
-        let m_size = monitor.size();
-        let mon_x = m_pos.x as f64 / scale;
-        let mon_y = m_pos.y as f64 / scale;
-        let mon_w = m_size.width as f64 / scale;
-        let mon_h = m_size.height as f64 / scale;
+        let wa = monitor.work_area();
+        let mon_x = wa.position.x as f64 / scale;
+        let mon_y = wa.position.y as f64 / scale;
+        let mon_w = wa.size.width as f64 / scale;
+        let mon_h = wa.size.height as f64 / scale;
         let center_x = cur_x + cur_w / 2.0;
 
         let go_left = match edge_pref {
@@ -1057,7 +1078,7 @@ fn dock_window_internal(
             *edge_guard = "right".to_string();
             target_x = mon_x + mon_w - DOCK_W;
         }
-        target_y = target_y.clamp(mon_y + 8.0, (mon_y + mon_h - DOCK_H - 48.0).max(mon_y));
+        target_y = target_y.clamp(mon_y + 8.0, (mon_y + mon_h - DOCK_H - 8.0).max(mon_y));
     }
 
     apply_dock_chrome(window, true);
@@ -1099,12 +1120,11 @@ fn undock_window_internal(window: &WebviewWindow, state: &DockState) -> Result<S
     let mut target_x = rx;
     let mut target_y = ry;
     if let Ok(Some(monitor)) = window.current_monitor() {
-        let m_pos = monitor.position();
-        let m_size = monitor.size();
-        let mon_x = m_pos.x as f64 / scale;
-        let mon_y = m_pos.y as f64 / scale;
-        let mon_w = m_size.width as f64 / scale;
-        let mon_h = m_size.height as f64 / scale;
+        let wa = monitor.work_area();
+        let mon_x = wa.position.x as f64 / scale;
+        let mon_y = wa.position.y as f64 / scale;
+        let mon_w = wa.size.width as f64 / scale;
+        let mon_h = wa.size.height as f64 / scale;
         if *edge_guard == "right" {
             target_x = mon_x + mon_w - rw;
         } else if *edge_guard == "left" {
@@ -1221,6 +1241,17 @@ fn open_in_explorer(path: String) -> Result<(), String> {
     #[cfg(windows)]
     {
         explorer_folder_command(&path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        mac_native::open_folder(&path)?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&path)
             .spawn()
             .map_err(|e| e.to_string())?;
     }
@@ -1525,6 +1556,9 @@ fn watch_repo(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    mac_native::init_path();
+
     if ext_update::run_updater() {
         return;
     }
@@ -1559,6 +1593,10 @@ pub fn run() {
             autostart_item: Mutex::new(None),
         })
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            if let Ok(app_menu) = mac_native::build_app_menu(app.handle()) {
+                let _ = app.set_menu(app_menu);
+            }
             ext_update::start(app.handle());
             #[cfg(windows)]
             {
@@ -1645,10 +1683,15 @@ pub fn run() {
 
             let show_item = MenuItem::with_id(app, "toggle", "表示 / 非表示", true, None::<&str>)?;
             let autostart_checked = platform_get_autostart().unwrap_or(false);
+            let autostart_label = if cfg!(target_os = "macos") {
+                "ログイン時に自動起動"
+            } else {
+                "Windows 起動時に自動起動"
+            };
             let autostart_item = CheckMenuItem::with_id(
                 app,
                 "autostart",
-                "Windows 起動時に自動起動",
+                autostart_label,
                 true,
                 autostart_checked,
                 None::<&str>,
@@ -1698,6 +1741,7 @@ pub fn run() {
                         _ => {}
                     })
                     .on_tray_icon_event(|tray, event| {
+                        #[cfg(not(target_os = "macos"))]
                         if let TrayIconEvent::Click {
                             button: MouseButton::Left,
                             button_state: MouseButtonState::Up,
@@ -1715,6 +1759,8 @@ pub fn run() {
                                 }
                             }
                         }
+                        #[cfg(target_os = "macos")]
+                        let _ = (tray, event);
                     })
                     .build(app)?;
             }
@@ -1754,8 +1800,9 @@ pub fn run() {
                             window.current_monitor(),
                         ) {
                             let scale = window.scale_factor().unwrap_or(1.0);
-                            let mon_x = monitor.position().x as f64 / scale;
-                            let mon_w = monitor.size().width as f64 / scale;
+                            let wa = monitor.work_area();
+                            let mon_x = wa.position.x as f64 / scale;
+                            let mon_w = wa.size.width as f64 / scale;
                             let cur_x = pos.x as f64 / scale;
                             let cur_y = pos.y as f64 / scale;
                             let cur_w = size.width as f64 / scale;
@@ -1888,6 +1935,7 @@ pub fn run() {
             close_window,
             get_autostart,
             set_autostart,
+            get_platform,
             watch_repo,
             ext_ctxmenu::ctx_reveal_in_explorer,
             ext_ctxmenu::ctx_open_default,
@@ -1936,8 +1984,20 @@ pub fn run() {
             load_app_state,
             save_app_state,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running SideGit");
+        .build(tauri::generate_context!())
+        .expect("error while building SideGit")
+        .run(|app_handle, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                if let Some(win) = app_handle.get_webview_window("main") {
+                    let _ = win.unminimize();
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app_handle, event);
+        });
 
     #[cfg(windows)]
     drop(single_instance_guard);

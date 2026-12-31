@@ -22,6 +22,17 @@ jobs:
       # UI のモックでは確認できない作業ツリーやインデックスの状態を検証する。
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --lib
 
+  rust-macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --lib
+
   playwright:
     runs-on: windows-latest
     timeout-minutes: 10

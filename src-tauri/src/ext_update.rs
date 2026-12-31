@@ -1,7 +1,7 @@
 // Feature module: 自動アップデート
 // GitHub Releases の署名付き update.json を確認し、sidegit.exe をダウンロードして差し替える。
 // 差し替えは今の exe のコピーを --apply-update で起動して行う。新しい exe が起動できなければ元に戻す。
-// 通信は ext_pr と同じく Windows 標準の curl、署名の検証は Windows の CNG を使い、依存クレートを増やさない
+// 通信は OS 標準の curl、署名の検証は純 Rust の p256 を使い、Windows と macOS の両方で動作させる
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -34,6 +34,8 @@ struct Manifest {
     tag: String,
     size: u64,
     sha256: String,
+    #[serde(default)]
+    asset: Option<String>,
     #[serde(default)]
     notes: String,
 }
@@ -86,7 +88,7 @@ pub struct UpdateStatus {
 }
 
 fn enabled() -> bool {
-    cfg!(windows) && PUBLIC_KEY.is_some() && current_build() > 0
+    cfg!(any(windows, target_os = "macos")) && PUBLIC_KEY.is_some() && current_build() > 0
 }
 
 fn current_build() -> u64 {
@@ -132,7 +134,69 @@ fn work_dir(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 fn staged_path(dir: &Path) -> PathBuf {
-    dir.join("staged.exe")
+    if cfg!(target_os = "macos") {
+        dir.join("staged.app.tar.gz")
+    } else {
+        dir.join("staged.exe")
+    }
+}
+
+fn default_asset_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "SideGit-macos-universal.app.tar.gz"
+    } else {
+        "sidegit.exe"
+    }
+}
+
+fn manifest_names() -> (&'static str, &'static str) {
+    if cfg!(target_os = "macos") {
+        ("update-macos.json", "update-macos.json.sig")
+    } else {
+        ("update.json", "update.json.sig")
+    }
+}
+
+fn valid_asset_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.starts_with('.')
+        && !name.starts_with('-')
+        && !name.contains("..")
+        && !name.contains('/')
+        && !name.contains('\\')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn resolve_app_bundle(exe: &Path) -> Option<PathBuf> {
+    let macos_dir = exe.parent()?;
+    if macos_dir.file_name()? != "MacOS" {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name()? != "Contents" {
+        return None;
+    }
+    let bundle = contents_dir.parent()?;
+    let name = bundle.file_name()?.to_str()?;
+    if !name.ends_with(".app") || name == ".app" {
+        return None;
+    }
+    Some(bundle.to_path_buf())
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn app_bundle_executable(bundle: &Path, exe_name: &std::ffi::OsStr) -> PathBuf {
+    bundle.join("Contents").join("MacOS").join(exe_name)
+}
+
+fn updater_bin_name() -> &'static str {
+    if cfg!(unix) {
+        "updater"
+    } else {
+        "updater.exe"
+    }
 }
 
 // ---------------------------------------------------------------- 検証
@@ -145,50 +209,24 @@ fn decode_hex(s: &str) -> Option<Vec<u8>> {
 }
 
 /// ECDSA P-256 + SHA-256。公開鍵は X||Y、署名は r||s (どちらも64バイトの16進数)
-#[cfg(windows)]
 fn verify_signature(data: &[u8], signature: &str, public_key: &str) -> bool {
-    use windows_sys::Win32::Security::Cryptography::*;
+    verify_signature_p256(data, signature, public_key)
+}
+
+fn verify_signature_p256(data: &[u8], signature: &str, public_key: &str) -> bool {
+    use p256::ecdsa::signature::Verifier;
+    use p256::ecdsa::{Signature, VerifyingKey};
     let (Some(key), Some(sig)) = (decode_hex(public_key), decode_hex(signature)) else { return false };
     if key.len() != 64 || sig.len() != 64 {
         return false;
     }
-    let mut blob = Vec::with_capacity(72);
-    blob.extend(BCRYPT_ECDSA_PUBLIC_P256_MAGIC.to_le_bytes());
-    blob.extend(32u32.to_le_bytes());
-    blob.extend(&key);
-    let hash = Sha256::digest(data);
-    // SAFETY: 渡すポインターと長さは上のバッファと一致し、鍵ハンドルは成功時だけ使って破棄する
-    unsafe {
-        let mut handle: BCRYPT_KEY_HANDLE = std::ptr::null_mut();
-        if BCryptImportKeyPair(
-            BCRYPT_ECDSA_P256_ALG_HANDLE,
-            std::ptr::null_mut(),
-            BCRYPT_ECCPUBLIC_BLOB,
-            &mut handle,
-            blob.as_ptr(),
-            blob.len() as u32,
-            0,
-        ) != 0
-        {
-            return false;
-        }
-        let status = BCryptVerifySignature(
-            handle,
-            std::ptr::null(),
-            hash.as_ptr(),
-            hash.len() as u32,
-            sig.as_ptr(),
-            sig.len() as u32,
-            0,
-        );
-        BCryptDestroyKey(handle);
-        status == 0
-    }
-}
-
-#[cfg(not(windows))]
-fn verify_signature(_: &[u8], _: &str, _: &str) -> bool {
-    false
+    let mut sec1 = [0u8; 65];
+    sec1[0] = 0x04;
+    sec1[1..].copy_from_slice(&key);
+    let (Ok(verifying_key), Ok(sig)) = (VerifyingKey::from_sec1_bytes(&sec1), Signature::from_slice(&sig)) else {
+        return false;
+    };
+    verifying_key.verify(data, &sig).is_ok()
 }
 
 fn read_manifest(bytes: &[u8], signature: &str, public_key: &str, channel: &str) -> Result<Manifest, String> {
@@ -200,7 +238,8 @@ fn read_manifest(bytes: &[u8], signature: &str, public_key: &str, channel: &str)
         "latest" => m.tag == "latest",
         _ => m.tag.starts_with('v') && m.tag.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
     };
-    if m.schema != 1 || m.channel != channel || !tag_ok || m.size == 0 || m.size > MAX_EXE_BYTES || m.sha256.len() != 64 {
+    let asset_ok = m.asset.as_deref().is_none_or(valid_asset_name);
+    if m.schema != 1 || m.channel != channel || !tag_ok || !asset_ok || m.size == 0 || m.size > MAX_EXE_BYTES || m.sha256.len() != 64 {
         return Err("更新情報の内容が正しくありません".into());
     }
     Ok(m)
@@ -261,8 +300,9 @@ async fn fetch_manifest(channel: &str, public_key: &str) -> Result<Manifest, Str
         "latest" => format!("{RELEASES}/download/latest"),
         _ => format!("{RELEASES}/latest/download"),
     };
-    let bytes = curl(&format!("{base}/update.json"), 256 * 1024, 30, None).await?;
-    let sig = curl(&format!("{base}/update.json.sig"), 4096, 30, None).await?;
+    let (manifest_name, sig_name) = manifest_names();
+    let bytes = curl(&format!("{base}/{manifest_name}"), 256 * 1024, 30, None).await?;
+    let sig = curl(&format!("{base}/{sig_name}"), 4096, 30, None).await?;
     read_manifest(&bytes, &String::from_utf8_lossy(&sig), public_key, channel)
 }
 
@@ -271,9 +311,13 @@ async fn download(m: &Manifest, dir: &Path) -> Result<(), String> {
     if file_matches(&staged, &m.sha256) {
         return Ok(()); // 前回の起動中にダウンロード済み
     }
+    let asset = m.asset.as_deref().unwrap_or(default_asset_name());
+    if !valid_asset_name(asset) {
+        return Err("更新情報のファイル名が正しくありません".into());
+    }
     let part = dir.join("staged.part");
     let result = async {
-        curl(&format!("{RELEASES}/download/{}/sidegit.exe", m.tag), m.size, 900, Some(&part)).await?;
+        curl(&format!("{RELEASES}/download/{}/{asset}", m.tag), m.size, 900, Some(&part)).await?;
         if !file_matches(&part, &m.sha256) {
             return Err("ダウンロードしたファイルが更新情報と一致しません。時間をおいて再試行してください".to_string());
         }
@@ -395,14 +439,32 @@ pub async fn update_configure(app: AppHandle, channel: String, apply_on_exit: bo
 pub fn update_open_notes(state: State<'_, UpdateState>) -> Result<(), String> {
     let tag = state.inner.lock().unwrap().ready.as_ref().map(|m| m.tag.clone());
     let url = tag.map(|t| format!("{RELEASES}/tag/{t}")).unwrap_or_else(|| RELEASES.to_string());
-    std::process::Command::new("explorer").arg(url).spawn().map(|_| ()).map_err(|e| format!("ページを開けませんでした: {e}"))
+    #[cfg(target_os = "macos")]
+    {
+        return crate::mac_native::open_url(&url).map_err(|e| format!("ページを開けませんでした: {e}"));
+    }
+    #[cfg(windows)]
+    {
+        return std::process::Command::new("explorer")
+            .arg(url)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("ページを開けませんでした: {e}"));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("ページを開けませんでした: {e}"))
+    }
 }
 
 // ---------------------------------------------------------------- 適用 (アプリ側)
 #[tauri::command]
 pub async fn update_apply(app: AppHandle, state: State<'_, UpdateState>) -> Result<(), String> {
     let _gate = state.gate.try_lock().map_err(|_| "更新の確認が終わってから再試行してください")?;
-    #[cfg(windows)]
     if crate::transfer_job::active() {
         return Err("Pull / Fetch / Push などの終了を待ってから更新してください".into());
     }
@@ -434,9 +496,23 @@ fn launch_updater(app: &AppHandle, relaunch: bool) -> Result<(), String> {
     }
     let dir = work_dir(app)?;
     let target = std::env::current_exe().map_err(|e| e.to_string())?;
-    let updater = dir.join("updater.exe");
+    #[cfg(target_os = "macos")]
+    if resolve_app_bundle(&target).is_none() {
+        return Err("自動アップデートは .app バンドルから起動した場合のみ利用できます".into());
+    }
+    let updater = dir.join(updater_bin_name());
     // 新しい exe が壊れていても復元できるよう、差し替えは動作中の版のコピーに任せる
     std::fs::copy(&target, &updater).map_err(|e| format!("更新プログラムを準備できませんでした: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&updater)
+            .map_err(|e| format!("更新プログラムの権限を取得できませんでした: {e}"))?
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&updater, perms)
+            .map_err(|e| format!("更新プログラムに実行権限を付けられませんでした: {e}"))?;
+    }
     std::process::Command::new(&updater)
         .arg("--apply-update")
         .arg(std::process::id().to_string())
@@ -472,10 +548,15 @@ pub fn start(app: &AppHandle) {
     // 更新直後は更新プログラムが起動確認の途中なので、復元用のファイルに触れない
     if notice.is_none() {
         if let Ok(exe) = std::env::current_exe() {
+            #[cfg(target_os = "macos")]
+            if let Some(bundle) = resolve_app_bundle(&exe) {
+                let _ = std::fs::remove_dir_all(backup_path(&bundle));
+            }
+            #[cfg(not(target_os = "macos"))]
             let _ = std::fs::remove_file(backup_path(&exe));
         }
         if let Ok(dir) = work_dir(app) {
-            let _ = std::fs::remove_file(dir.join("updater.exe"));
+            let _ = std::fs::remove_file(dir.join(updater_bin_name()));
         }
     }
     app.state::<UpdateState>().inner.lock().unwrap().notice = notice;
@@ -544,6 +625,7 @@ fn backup_path(target: &Path) -> PathBuf {
     name.into()
 }
 
+#[cfg(not(target_os = "macos"))]
 fn apply(pid: u32, target: &Path, staged: &Path, sha256: &str, relaunch: bool, dir: &Path, timeout: Duration) -> Result<(), String> {
     if !wait_for_exit(pid, Duration::from_secs(30)) {
         return Err("SideGit が終了しませんでした".into());
@@ -564,6 +646,122 @@ fn apply(pid: u32, target: &Path, staged: &Path, sha256: &str, relaunch: bool, d
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn apply(pid: u32, target: &Path, staged: &Path, sha256: &str, relaunch: bool, dir: &Path, timeout: Duration) -> Result<(), String> {
+    if !wait_for_exit(pid, Duration::from_secs(30)) {
+        return Err("SideGit が終了しませんでした".into());
+    }
+    let bundle = resolve_app_bundle(target).ok_or("自動アップデートは .app バンドルから起動した場合のみ利用できます")?;
+    let exe_name = target.file_name().ok_or("実行ファイル名を取得できませんでした")?;
+    let backup = backup_path(&bundle);
+    let extract_dir = dir.join("extract");
+    let result = (|| {
+        replace_app_bundle(&bundle, exe_name, staged, &backup, &extract_dir, sha256)?;
+        if !relaunch {
+            return Ok(()); // 起動確認はできないため、復元用の .app は次の起動まで残す
+        }
+        let relaunch_exe = app_bundle_executable(&bundle, exe_name);
+        if let Err(e) = start_and_confirm(&relaunch_exe, &dir.join("health.ok"), timeout) {
+            let _ = std::fs::remove_dir_all(&bundle);
+            return match retry(|| std::fs::rename(&backup, &bundle)) {
+                Ok(()) => Err(e),
+                Err(r) => Err(format!("{e}。元のアプリにも戻せませんでした ({}): {r}", backup.display())),
+            };
+        }
+        let _ = std::fs::remove_dir_all(&backup);
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&extract_dir);
+    result
+}
+
+#[cfg(target_os = "macos")]
+fn replace_app_bundle(
+    bundle: &Path,
+    exe_name: &std::ffi::OsStr,
+    staged: &Path,
+    backup: &Path,
+    extract_dir: &Path,
+    sha256: &str,
+) -> Result<(), String> {
+    if !file_matches(staged, sha256) {
+        return Err("更新ファイルが壊れています".into());
+    }
+    let _ = std::fs::remove_dir_all(extract_dir);
+    std::fs::create_dir_all(extract_dir).map_err(|e| format!("展開用フォルダを作成できませんでした: {e}"))?;
+    let tar_status = std::process::Command::new("/usr/bin/tar")
+        .arg("-xzf")
+        .arg(staged)
+        .arg("-C")
+        .arg(extract_dir)
+        .status()
+        .map_err(|e| format!("アーカイブを展開できませんでした: {e}"))?;
+    if !tar_status.success() {
+        return Err("更新アーカイブの展開に失敗しました".into());
+    }
+    let extracted_app = find_single_app_bundle(extract_dir, exe_name)?;
+    let _ = std::fs::remove_dir_all(backup);
+    retry(|| std::fs::rename(bundle, backup))
+        .map_err(|e| format!("アプリを差し替えられませんでした。/Applications などの書き込み権限を確認してください: {e}"))?;
+    if let Err(e) = place_app_bundle(&extracted_app, bundle) {
+        let _ = std::fs::remove_dir_all(bundle);
+        return match retry(|| std::fs::rename(backup, bundle)) {
+            Ok(()) => Err(format!("新しいアプリを配置できませんでした: {e}")),
+            Err(r) => Err(format!("新しいアプリを配置できず ({e})、元のアプリにも戻せませんでした ({}): {r}", backup.display())),
+        };
+    }
+    let _ = std::process::Command::new("xattr")
+        .args(["-dr", "com.apple.quarantine"])
+        .arg(bundle)
+        .status();
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn find_single_app_bundle(extract_dir: &Path, exe_name: &std::ffi::OsStr) -> Result<PathBuf, String> {
+    let mut apps = Vec::new();
+    let entries = std::fs::read_dir(extract_dir).map_err(|e| format!("展開結果を確認できませんでした: {e}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let is_visible_app = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| !n.starts_with('.') && n.ends_with(".app") && n != ".app");
+        if path.is_dir() && is_visible_app {
+            apps.push(path);
+        }
+    }
+    if apps.len() != 1 {
+        return Err(format!("更新アーカイブ内の .app バンドル数が不正です ({})", apps.len()));
+    }
+    let app = apps.pop().unwrap();
+    if !app_bundle_executable(&app, exe_name).is_file() {
+        return Err("更新アーカイブ内に実行ファイルが見つかりませんでした".into());
+    }
+    Ok(app)
+}
+
+#[cfg(target_os = "macos")]
+fn place_app_bundle(src: &Path, dst: &Path) -> Result<(), String> {
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+            let status = std::process::Command::new("/usr/bin/ditto")
+                .arg(src)
+                .arg(dst)
+                .status()
+                .map_err(|e| e.to_string())?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!("ditto が失敗しました ({status})"))
+            }
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 fn retry(mut f: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -575,6 +773,7 @@ fn retry(mut f: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
 }
 
 /// target を backup へ退避して staged を置く。失敗したら target を元に戻す
+#[cfg(any(not(target_os = "macos"), test))]
 fn replace(target: &Path, staged: &Path, backup: &Path, sha256: &str) -> Result<(), String> {
     if !file_matches(staged, sha256) {
         return Err("更新ファイルが壊れています".into());
@@ -634,12 +833,31 @@ fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
+    if pid == 0 {
+        return true;
+    }
+    let deadline = Instant::now() + timeout;
+    loop {
+        // SAFETY: signal 0 はプロセスへシグナルを送らず存在確認だけを行う
+        let ret = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        if ret == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
 fn wait_for_exit(_: u32, _: Duration) -> bool {
     false
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -662,8 +880,9 @@ mod tests {
     #[test]
     fn accepts_only_the_signed_manifest_of_the_channel() {
         let bytes = MANIFEST.as_bytes();
+        assert!(verify_signature_p256(bytes, SIG, KEY));
         let m = read_manifest(bytes, SIG, KEY, "stable").unwrap();
-        assert_eq!((m.tag.as_str(), m.build, m.notes.as_str()), ("v1.2.3", 42, "- テスト"));
+        assert_eq!((m.tag.as_str(), m.build, m.asset, m.notes.as_str()), ("v1.2.3", 42, None, "- テスト"));
 
         let unsigned = "更新情報の署名を検証できませんでした";
         let tampered = MANIFEST.replace("\"build\":42", "\"build\":43");
@@ -674,6 +893,51 @@ mod tests {
         assert_eq!(read_manifest(bytes, SIG, "", "stable").unwrap_err(), unsigned);
         // 署名が正しくても、別のチャンネルの更新情報は受け付けない
         assert_eq!(read_manifest(bytes, SIG, KEY, "latest").unwrap_err(), "更新情報の内容が正しくありません");
+    }
+
+    #[test]
+    fn manifest_with_custom_asset() {
+        let json = r#"{"schema":1,"version":"v1.2.3","channel":"stable","build":42,"tag":"v1.2.3","size":3,"sha256":"0000000000000000000000000000000000000000000000000000000000000000","asset":"SideGit-macos-universal.app.tar.gz","notes":"- mac"}"#;
+        let m: Manifest = serde_json::from_str(json).unwrap();
+        assert_eq!(m.asset.as_deref(), Some("SideGit-macos-universal.app.tar.gz"));
+        assert!(valid_asset_name(m.asset.as_deref().unwrap()));
+
+        let without_asset: Manifest = serde_json::from_str(MANIFEST).unwrap();
+        assert_eq!(without_asset.asset, None);
+    }
+
+    #[test]
+    fn valid_asset_name_checks() {
+        assert!(valid_asset_name("sidegit.exe"));
+        assert!(valid_asset_name("SideGit-macos-universal.app.tar.gz"));
+        assert!(valid_asset_name("sidegit_v1.2.3.tar.gz"));
+        assert!(!valid_asset_name(""));
+        assert!(!valid_asset_name(".hidden"));
+        assert!(!valid_asset_name("-flag"));
+        assert!(!valid_asset_name("a..b"));
+        assert!(!valid_asset_name("../sidegit.exe"));
+        assert!(!valid_asset_name("sub/sidegit.exe"));
+        assert!(!valid_asset_name("sub\\sidegit.exe"));
+        assert!(!valid_asset_name("sidegit exe"));
+        assert!(!valid_asset_name(&"a".repeat(129)));
+        assert!(valid_asset_name(&"a".repeat(128)));
+    }
+
+    #[test]
+    fn resolve_app_bundle_checks() {
+        let exe = Path::new("/Applications/SideGit.app/Contents/MacOS/sidegit");
+        let bundle = resolve_app_bundle(exe).unwrap();
+        assert_eq!(bundle, Path::new("/Applications/SideGit.app"));
+        assert_eq!(
+            app_bundle_executable(&bundle, std::ffi::OsStr::new("sidegit")),
+            Path::new("/Applications/SideGit.app/Contents/MacOS/sidegit")
+        );
+
+        assert_eq!(resolve_app_bundle(Path::new("/Applications/SideGit.app/sidegit")), None);
+        assert_eq!(resolve_app_bundle(Path::new("/Applications/NotApp/Contents/MacOS/sidegit")), None);
+        assert_eq!(resolve_app_bundle(Path::new("/Applications/.app/Contents/MacOS/sidegit")), None);
+        assert_eq!(resolve_app_bundle(Path::new("/usr/local/bin/sidegit")), None);
+        assert_eq!(resolve_app_bundle(Path::new("sidegit.exe")), None);
     }
 
     #[test]
@@ -690,15 +954,46 @@ mod tests {
     #[test]
     fn apply_on_exit_keeps_a_backup() {
         let dir = temp("exit");
-        let (target, staged) = (dir.join("app.exe"), dir.join("staged.exe"));
-        std::fs::write(&target, "old").unwrap();
-        std::fs::write(&staged, "new").unwrap();
-        apply(0, &target, &staged, &sha(b"new"), false, &dir, Duration::ZERO).unwrap();
-        assert_eq!(std::fs::read(&target).unwrap(), b"new");
-        assert_eq!(std::fs::read(backup_path(&target)).unwrap(), b"old");
+        #[cfg(not(target_os = "macos"))]
+        {
+            let (target, staged) = (dir.join("app.exe"), dir.join("staged.exe"));
+            std::fs::write(&target, "old").unwrap();
+            std::fs::write(&staged, "new").unwrap();
+            apply(0, &target, &staged, &sha(b"new"), false, &dir, Duration::ZERO).unwrap();
+            assert_eq!(std::fs::read(&target).unwrap(), b"new");
+            assert_eq!(std::fs::read(backup_path(&target)).unwrap(), b"old");
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let bundle = dir.join("SideGit.app");
+            let target = app_bundle_executable(&bundle, std::ffi::OsStr::new("sidegit"));
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(&target, "old").unwrap();
+
+            let src_root = dir.join("src");
+            let new_exe = app_bundle_executable(&src_root.join("SideGit.app"), std::ffi::OsStr::new("sidegit"));
+            std::fs::create_dir_all(new_exe.parent().unwrap()).unwrap();
+            std::fs::write(&new_exe, "new").unwrap();
+
+            let staged = dir.join("staged.app.tar.gz");
+            let status = std::process::Command::new("/usr/bin/tar")
+                .arg("-czf")
+                .arg(&staged)
+                .arg("-C")
+                .arg(&src_root)
+                .arg("SideGit.app")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let staged_sha = sha(&std::fs::read(&staged).unwrap());
+            apply(0, &target, &staged, &staged_sha, false, &dir, Duration::ZERO).unwrap();
+            assert_eq!(std::fs::read(&target).unwrap(), b"new");
+            assert_eq!(std::fs::read(app_bundle_executable(&backup_path(&bundle), std::ffi::OsStr::new("sidegit"))).unwrap(), b"old");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(windows)]
     #[test]
     fn rolls_back_when_the_new_exe_does_not_start() {
         let dir = temp("rollback");
@@ -712,6 +1007,47 @@ mod tests {
             assert!(e.contains(reason), "{e}");
             assert_eq!(std::fs::read(&target).unwrap(), b"old");
             assert!(!backup_path(&target).exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rolls_back_when_the_new_app_does_not_start() {
+        let dir = temp("rollback_macos");
+        let bundle = dir.join("SideGit.app");
+        let target = app_bundle_executable(&bundle, std::ffi::OsStr::new("sidegit"));
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, "old").unwrap();
+
+        let src_root = dir.join("src");
+        let new_exe = app_bundle_executable(&src_root.join("SideGit.app"), std::ffi::OsStr::new("sidegit"));
+        std::fs::create_dir_all(new_exe.parent().unwrap()).unwrap();
+        let true_bin = if Path::new("/usr/bin/true").exists() { "/usr/bin/true" } else { "/bin/true" };
+        for (new, reason) in [(b"not an exe".to_vec(), "起動できません"), (std::fs::read(true_bin).unwrap(), "起動直後に終了")] {
+            std::fs::write(&new_exe, &new).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = std::fs::metadata(&new_exe).unwrap().permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&new_exe, perms).unwrap();
+            }
+            let staged = dir.join("staged.app.tar.gz");
+            let status = std::process::Command::new("/usr/bin/tar")
+                .arg("-czf")
+                .arg(&staged)
+                .arg("-C")
+                .arg(&src_root)
+                .arg("SideGit.app")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let staged_sha = sha(&std::fs::read(&staged).unwrap());
+            let e = apply(0, &target, &staged, &staged_sha, true, &dir, Duration::from_secs(20)).unwrap_err();
+            assert!(e.contains(reason), "{e}");
+            assert_eq!(std::fs::read(&target).unwrap(), b"old");
+            assert!(!backup_path(&bundle).exists());
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

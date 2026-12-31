@@ -205,7 +205,7 @@
     }
     const blocked = t.primary || t.current || t.locked || t.changes.length;
     detail.innerHTML = info(name(t) + '\n' + t.path) + `
-      <div class="wt-bar"><button id="wtExplorer">Explorer</button><button id="wtCode">VS Code</button>
+      <div class="wt-bar"><button id="wtExplorer">${S.isMac ? 'Finder' : 'Explorer'}</button><button id="wtCode">VS Code</button>
         <button id="wtRemove" class="wt-remove" ${blocked ? 'disabled title="メイン・現在地・ロック中・変更ありは削除できません"' : ''}>削除</button></div>
       <div class="wt-bar wt-tabs">${[['changes','未コミット'],['commits','コミット'],['all','全差分']].map(([key,label]) =>
         `<button data-tab="${key}" class="${tab === key ? 'selected' : ''}">${label}</button>`).join('')}</div>

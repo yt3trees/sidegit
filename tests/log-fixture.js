@@ -21,6 +21,7 @@ const test = base.extend({
               });
               if (reply !== undefined) return reply;
             }
+            if (cmd === 'get_platform') return window.__SIDEGIT_PLATFORM__ || 'windows';
             const result = await window.SideGitLogDemo.invoke(cmd, args);
             if (cmd === 'get_repo_status') result.repoName = args.repoPath.slice(1);
             return result;

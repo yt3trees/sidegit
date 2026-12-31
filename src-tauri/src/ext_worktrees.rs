@@ -449,21 +449,69 @@ pub fn worktree_code(path: String) -> Result<(), String> {
         return Err("フォルダが見つかりません".into());
     }
     #[cfg(windows)]
-    let exe = [
-        ("LOCALAPPDATA", r"Programs\Microsoft VS Code\Code.exe"),
-        ("ProgramFiles", r"Microsoft VS Code\Code.exe"),
-        ("ProgramFiles(x86)", r"Microsoft VS Code\Code.exe"),
-    ]
-    .into_iter()
-    .filter_map(|(var, rel)| std::env::var_os(var).map(|p| Path::new(&p).join(rel)))
-    .find(|p| p.is_file())
-    .ok_or("VS Code が標準のインストール先に見つかりません")?;
-    #[cfg(not(windows))]
-    let exe = "code";
-    std::process::Command::new(exe)
-        .arg("--new-window")
-        .arg(path)
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    {
+        let exe = [
+            ("LOCALAPPDATA", r"Programs\Microsoft VS Code\Code.exe"),
+            ("ProgramFiles", r"Microsoft VS Code\Code.exe"),
+            ("ProgramFiles(x86)", r"Microsoft VS Code\Code.exe"),
+        ]
+        .into_iter()
+        .filter_map(|(var, rel)| std::env::var_os(var).map(|p| Path::new(&p).join(rel)))
+        .find(|p| p.is_file())
+        .ok_or("VS Code が標準のインストール先に見つかりません")?;
+        std::process::Command::new(exe)
+            .arg("--new-window")
+            .arg(path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut candidates = vec![std::path::PathBuf::from(
+            "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+        )];
+        if let Some(home) = std::env::var_os("HOME") {
+            candidates.push(
+                Path::new(&home)
+                    .join("Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"),
+            );
+        }
+        for exe in candidates {
+            if exe.is_file()
+                && std::process::Command::new(&exe)
+                    .arg("--new-window")
+                    .arg(&path)
+                    .spawn()
+                    .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        if std::process::Command::new("code")
+            .arg("--new-window")
+            .arg(&path)
+            .spawn()
+            .is_ok()
+        {
+            return Ok(());
+        }
+        if std::process::Command::new("open")
+            .args(["-na", "Visual Studio Code", "--args", "--new-window", &path])
+            .spawn()
+            .is_ok()
+        {
+            return Ok(());
+        }
+        return Err("VS Code が見つかりません。Visual Studio Code をインストールするか、code コマンドを PATH に追加してください".into());
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        std::process::Command::new("code")
+            .arg("--new-window")
+            .arg(path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
 }

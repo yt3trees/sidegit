@@ -50,8 +50,23 @@ pub fn ctx_reveal_in_explorer(repo_path: String, file_path: String) -> Result<()
             .spawn()
             .map_err(|e| e.to_string())?;
     }
-    #[cfg(not(windows))]
-    let _ = p;
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac_native::reveal_in_finder(&p)?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let dir = if p.is_dir() {
+            Some(p.as_path())
+        } else {
+            p.ancestors().skip(1).find(|d| d.is_dir())
+        }
+        .ok_or("フォルダが見つかりません")?;
+        std::process::Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -69,8 +84,17 @@ pub fn ctx_open_default(repo_path: String, file_path: String) -> Result<(), Stri
             .spawn()
             .map_err(|e| e.to_string())?;
     }
-    #[cfg(not(windows))]
-    let _ = p;
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac_native::open_default(&p)?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&p)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 

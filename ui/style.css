@@ -19,6 +19,11 @@
   --font-mono: Consolas, 'Cascadia Code', 'Courier New', monospace;
 }
 
+html.platform-macos {
+  --font-ui: -apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', sans-serif;
+  --font-mono: 'SF Mono', Menlo, Monaco, Consolas, 'Courier New', monospace;
+}
+
 * {
   box-sizing: border-box;
   margin: 0;

@@ -169,6 +169,7 @@ const test = base.extend({
           case 'get_commit_file_diff':
           case 'get_working_diff': return { title: args.filePath, hunks: [] };
           case 'get_autostart': return false;
+          case 'get_platform': return window.__SIDEGIT_PLATFORM__ || 'windows';
           case 'update_status':
           case 'update_check': return structuredClone(git.update);
           case 'update_configure': return Object.assign(git.update, { channel: args.channel, applyOnExit: args.applyOnExit });

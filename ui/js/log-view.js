@@ -22,6 +22,43 @@
     return fn ? fn(ev, cb) : Promise.resolve();
   };
 
+  function detectMac() {
+    if (typeof window.__SIDEGIT_PLATFORM__ === 'string') {
+      return window.__SIDEGIT_PLATFORM__ === 'macos';
+    }
+    return isTauri && /mac/i.test(navigator.platform || navigator.userAgent || '');
+  }
+  let isMac = detectMac();
+  const modKey = () => (isMac ? '⌘' : 'Ctrl+');
+  const modClick = () => (isMac ? '⌘+クリック' : 'Ctrl+クリック');
+  function applyPlatformUI() {
+    document.documentElement.classList.toggle('platform-macos', isMac);
+    const search = $('lvSearch');
+    if (search) search.placeholder = `件名・ハッシュで絞り込み (${modKey()}F)`;
+    if ($('lvSide')?.children.length) renderSide();
+  }
+  async function syncPlatform() {
+    if (typeof window.__SIDEGIT_PLATFORM__ === 'string') {
+      isMac = window.__SIDEGIT_PLATFORM__ === 'macos';
+      applyPlatformUI();
+      return;
+    }
+    applyPlatformUI();
+    if (!isTauri) return;
+    try {
+      const platform = await invoke('get_platform');
+      if (typeof platform === 'string') {
+        const next = platform.toLowerCase() === 'macos';
+        if (next !== isMac) {
+          isMac = next;
+          applyPlatformUI();
+        }
+      }
+    } catch {
+      /* ignore when backend does not provide get_platform */
+    }
+  }
+
   const $ = (id) => document.getElementById(id);
   const LANE_COLORS = ['#58a6ff', '#a371f7', '#d29922', '#3fb950', '#f778ba'];
   const ROW_H = 26;
@@ -296,7 +333,7 @@
           ? `<span class="ab" title="上流 ${esc(r.upstream || '')} との差">${r.ahead ? `<span class="up">↑${r.ahead}</span>` : ''}${r.behind ? ` <span class="down">↓${r.behind}</span>` : ''}</span>` : '';
         const gone = r.gone ? '<span class="gone" title="上流ブランチが削除されています">gone</span>' : '';
         html += `<div class="lv-br ${r.isHead ? 'current' : ''} ${state.picked.includes(r.name) ? 'picked' : ''}" data-ref="${esc(r.name)}"
-            title="クリック: そのコミットへ移動 / Ctrl+クリック: 比較対象に選ぶ / ダブルクリック: チェックアウト / 右クリック: 操作">
+            title="クリック: そのコミットへ移動 / ${modClick()}: 比較対象に選ぶ / ダブルクリック: チェックアウト / 右クリック: 操作">
           <input type="checkbox" ${(state.focusRef ? state.focusRef !== r.refname : state.hidden.has(r.refname)) ? '' : 'checked'} data-toggle="${esc(r.refname)}" title="グラフに表示" aria-label="${esc(r.name)} をグラフに表示">
           ${r.isHead ? '<span class="head-dot" title="現在のブランチ (HEAD)"></span>' : ''}
           <span class="name" title="${esc(r.name)}&#10;クリックで先端へ移動 / ダブルクリックでチェックアウト">${esc(r.name)}</span>${ab}${gone}
@@ -305,10 +342,10 @@
       html += '</div>';
     }
     if (state.picked.length) {
-      html += `<div class="lv-pick">${state.picked.map((n) => esc(n)).join(' と ')}${state.picked.length < 2 ? '<br>(もう 1 つを Ctrl+クリック)' : ''}
+      html += `<div class="lv-pick">${state.picked.map((n) => esc(n)).join(' と ')}${state.picked.length < 2 ? `<br>(もう 1 つを ${modClick()})` : ''}
         ${state.picked.length === 2 ? '<button type="button" id="lvPickedCompare">この 2 つを比較 →</button>' : ''}</div>`;
     }
-    html += '<div class="lv-side-hint">名前をクリックで先端へ移動<br>「履歴」でそのブランチだけを表示<br>チェックで表示するブランチを絞り込み<br>Ctrl+クリックで 2 つ選ぶと比較</div>';
+    html += `<div class="lv-side-hint">名前をクリックで先端へ移動<br>「履歴」でそのブランチだけを表示<br>チェックで表示するブランチを絞り込み<br>${modClick()}で 2 つ選ぶと比較</div>`;
     $('lvSide').innerHTML = html;
   }
 
@@ -1740,7 +1777,7 @@
     if (e.key === 'F5') { e.preventDefault(); reload(); return; }
     const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName);
     if (typing) return;
-    if (isDiffOpen() && !e.ctrlKey && !e.altKey) {
+    if (isDiffOpen() && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (e.key === 'n' || e.key === 'N') { e.preventDefault(); jumpHunk($('lvDiffBody'), 1); return; }
       if (e.key === 'p' || e.key === 'P') { e.preventDefault(); jumpHunk($('lvDiffBody'), -1); return; }
     }
@@ -1774,6 +1811,7 @@
   });
 
   async function init() {
+    syncPlatform();
     const settings = loadSettings();
     if (settings.logDetailHeight) $('lvHistory').style.setProperty('--lv-detail-h', `${settings.logDetailHeight}px`);
     if (isTauri) {

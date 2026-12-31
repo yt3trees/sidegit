@@ -504,6 +504,68 @@ const listen = (ev, cb) => {
   return fn(ev, cb);
 };
 
+function detectMac() {
+  if (typeof window.__SIDEGIT_PLATFORM__ === 'string') {
+    return window.__SIDEGIT_PLATFORM__ === 'macos';
+  }
+  return isTauri && /mac/i.test(navigator.platform || navigator.userAgent || '');
+}
+
+let isMac = detectMac();
+const modKey = () => (isMac ? '⌘' : 'Ctrl+');
+const modClick = () => (isMac ? '⌘+クリック' : 'Ctrl+クリック');
+const fileManagerName = () => (isMac ? 'Finder' : 'エクスプローラー');
+const autoStartLabel = () => (isMac ? 'ログイン時に自動起動' : 'Windows 起動時に自動起動');
+
+function applyPlatformUI() {
+  document.documentElement.classList.toggle('platform-macos', isMac);
+  const autoStartText = $('menuAutoStart')?.querySelector('span:not(.menu-check)');
+  if (autoStartText) autoStartText.textContent = autoStartLabel();
+  const paletteKbd = $('menuPalette')?.querySelector('kbd');
+  if (paletteKbd) paletteKbd.textContent = `${modKey()}K`;
+  const openLogBtn = $('btnOpenLog');
+  if (openLogBtn) openLogBtn.title = `ログ画面を開く: ブランチの履歴・比較・マージ (${modKey()}L)`;
+  const commitInput = $('commitMessage');
+  if (commitInput) {
+    const s = state.status;
+    commitInput.placeholder = s
+      ? `メッセージ (${modKey()}Enter で "${s.branch}" にコミット)`
+      : `コミットメッセージ (${modKey()}Enter でコミット)`;
+  }
+  const fmTitle = `${fileManagerName()} で開く`;
+  document.querySelectorAll('.open-folder-btn').forEach((btn) => {
+    btn.title = fmTitle;
+    btn.setAttribute('aria-label', fmTitle);
+  });
+  document.querySelectorAll('#changesList .file-row').forEach((row) => {
+    if (row.title) row.title = row.title.replace(/(?:Ctrl\+|⌘\+)クリック/g, modClick());
+  });
+  const wtExplorer = $('wtExplorer');
+  if (wtExplorer) wtExplorer.textContent = isMac ? 'Finder' : 'Explorer';
+}
+
+async function syncPlatform() {
+  if (typeof window.__SIDEGIT_PLATFORM__ === 'string') {
+    isMac = window.__SIDEGIT_PLATFORM__ === 'macos';
+    applyPlatformUI();
+    return;
+  }
+  applyPlatformUI();
+  if (!isTauri) return;
+  try {
+    const platform = await invoke('get_platform');
+    if (typeof platform === 'string') {
+      const next = platform.toLowerCase() === 'macos';
+      if (next !== isMac) {
+        isMac = next;
+        applyPlatformUI();
+      }
+    }
+  } catch {
+    /* ignore when backend does not provide get_platform */
+  }
+}
+
 const $ = (id) => document.getElementById(id);
 const LANE_COLORS = ['#58a6ff', '#a371f7', '#d29922', '#3fb950', '#f778ba'];
 const STORAGE_KEY = 'sidegit.repos.v1';
@@ -1016,7 +1078,7 @@ function renderRepoList() {
       </div>
       <div class="repo-item-status" data-status-path="${escapeHtml(p)}">${window.SideGit && window.SideGit.repoStatusHtml ? window.SideGit.repoStatusHtml(p) : ''}</div>
       <div class="repo-item-actions">
-        <button type="button" class="row-action open-folder-btn" tabindex="-1" title="エクスプローラーで開く" aria-label="エクスプローラーで開く">
+        <button type="button" class="row-action open-folder-btn" tabindex="-1" title="${fileManagerName()} で開く" aria-label="${fileManagerName()} で開く">
           <svg class="codicon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5H3.5v9h9V10"/><path d="M8.5 3.5h4v4M12.5 3.5L7.5 8.5"/></svg>
         </button>
         <button type="button" class="row-action discard-btn remove-repo-btn" tabindex="-1" title="一覧から外す (フォルダは削除されません)" aria-label="一覧から外す">
@@ -1038,7 +1100,7 @@ function renderRepoList() {
     row.querySelector('.open-folder-btn').addEventListener('click', (e) => {
       e.stopPropagation();
       if (isTauri) invoke('open_in_explorer', { path: p }).catch((err) => showError(err));
-      else showToast(`エクスプローラーで開きます: ${p}`);
+      else showToast(`${fileManagerName()} で開きます: ${p}`);
     });
     row.querySelector('.remove-repo-btn').addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1262,7 +1324,7 @@ function renderHeader() {
     if (!s && op === 'pull') btn.disabled = true;
   }
   $('branchName').textContent = branch;
-  $('commitMessage').placeholder = s ? `メッセージ (Ctrl+Enter で "${branch}" にコミット)` : 'コミットメッセージ (Ctrl+Enter でコミット)';
+  $('commitMessage').placeholder = s ? `メッセージ (${modKey()}Enter で "${branch}" にコミット)` : `コミットメッセージ (${modKey()}Enter でコミット)`;
   $('btnBranchPicker').title = s ? `ブランチ: ${branch}${s.upstream ? ` (追跡: ${s.upstream})` : ''}\nクリックで切り替え / 新規作成` : 'リポジトリを選択してください';
 
   const ahead = s ? s.ahead : 0;
@@ -1474,7 +1536,7 @@ function buildFileRow(f, group) {
   row.setAttribute('aria-label', `${f.path} (${statusTitle(code)}${staged ? '、ステージ済み' : ''})`);
   row.title = conflicted
     ? `${f.path}\n競合しています。ファイルを編集して解消したら「＋」でステージ (解消済みにする) してください`
-    : `${f.path}\nクリック: Diff を表示 / Shift+クリック: 範囲選択 / Ctrl+クリック: 複数選択 / Space: ${staged ? 'ステージ解除' : 'ステージ'}${staged ? '' : ' / Delete: 変更を破棄'}`;
+    : `${f.path}\nクリック: Diff を表示 / Shift+クリック: 範囲選択 / ${modClick()}: 複数選択 / Space: ${staged ? 'ステージ解除' : 'ステージ'}${staged ? '' : ' / Delete: 変更を破棄'}`;
   row.innerHTML = `
     ${fileBadge(f.name)}
     <span class="file-name">${escapeHtml(f.name)}</span>
@@ -3149,8 +3211,9 @@ function showShortcuts() {
   askChoice({
     title: 'キーボードショートカット',
     message: [
-      'Ctrl+Enter　コミット',
-      'Ctrl+K　コマンドパレット (リポジトリ・ブランチ・操作)',
+      `${modKey()}Enter　コミット`,
+      `${modKey()}K　コマンドパレット (リポジトリ・ブランチ・操作)`,
+      `${modKey()}L　ログ画面を開く`,
       'F5　再読み込み',
       'Esc　メニュー・Diff を閉じる',
       '↑ / ↓　一覧の移動',
@@ -3198,11 +3261,11 @@ function paletteCommands() {
     { label: 'すべてのステージを解除', hint: 'コマンド', run: unstageAll },
     { label: '変更をスタッシュに退避...', hint: 'コマンド', run: () => window.SideGit.openStashForm && window.SideGit.openStashForm() },
     { label: 'Diff パネルを開閉', hint: 'コマンド', run: () => $('btnToggleDiff').click() },
-    { label: 'ログ画面を開く (ブランチの履歴・比較・マージ)', hint: 'Ctrl+L', run: () => openLogWindow() },
+    { label: 'ログ画面を開く (ブランチの履歴・比較・マージ)', hint: `${modKey()}L`, run: () => openLogWindow() },
     { label: '画面端に隠す', hint: 'コマンド', run: () => setDocked(true) },
     { label: 'リポジトリ設定 (アカウント / リモート)', hint: 'コマンド', run: () => window.SideGit.openRepoSettings && window.SideGit.openRepoSettings() },
     { label: 'リポジトリを追加', hint: 'コマンド', run: handleOpenRepo },
-    { label: 'Windows 起動時に自動起動を切り替え', hint: state.autoStart ? '現在: ON' : '現在: OFF', run: toggleAutoStart },
+    { label: `${autoStartLabel()}を切り替え`, hint: state.autoStart ? '現在: ON' : '現在: OFF', run: toggleAutoStart },
     { label: 'タブを右端に収納', hint: dockSidePref() === 'right' ? '現在の設定' : '収納する端', run: () => { setDockSidePref('right'); setDocked(true); } },
     { label: 'タブを左端に収納', hint: dockSidePref() === 'left' ? '現在の設定' : '収納する端', run: () => { setDockSidePref('left'); setDocked(true); } },
     { label: 'アップデートを確認', hint: 'コマンド', run: () => window.SideGit.openUpdate && window.SideGit.openUpdate() },
@@ -3327,7 +3390,7 @@ function handleListKeydown(e) {
   const idx = rows.indexOf(row);
   const actions = row._actions || {};
 
-  if (e.key === 'ArrowDown' && !e.altKey) {
+  if (e.key === 'ArrowDown' && !e.altKey && !e.metaKey) {
     e.preventDefault();
     const next = rows[idx + 1];
     if (next) {
@@ -3339,7 +3402,7 @@ function handleListKeydown(e) {
       }
       next.focus();
     }
-  } else if (e.key === 'ArrowUp' && !e.altKey) {
+  } else if (e.key === 'ArrowUp' && !e.altKey && !e.metaKey) {
     e.preventDefault();
     const prev = rows[idx - 1];
     if (prev) {
@@ -3351,20 +3414,20 @@ function handleListKeydown(e) {
       }
       prev.focus();
     }
-  } else if (e.key === 'Home') {
+  } else if (e.key === 'Home' && !e.metaKey && !e.ctrlKey && !e.altKey) {
     e.preventDefault();
     rows[0].focus();
-  } else if (e.key === 'End') {
+  } else if (e.key === 'End' && !e.metaKey && !e.ctrlKey && !e.altKey) {
     e.preventDefault();
     rows[rows.length - 1].focus();
-  } else if (e.key === 'Enter') {
+  } else if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey) {
     e.preventDefault();
     if (actions.open) actions.open();
-  } else if (e.key === ' ') {
+  } else if (e.key === ' ' && !e.metaKey && !e.ctrlKey && !e.altKey) {
     e.preventDefault();
     if (actions.toggleStage) actions.toggleStage();
     else if (actions.open) actions.open();
-  } else if (e.key === 'Delete') {
+  } else if (e.key === 'Delete' && !e.metaKey && !e.ctrlKey && !e.altKey) {
     if (actions.discard) {
       e.preventDefault();
       actions.discard();
@@ -3702,6 +3765,7 @@ async function init() {
     state.isPinned = settings.pinned !== false;
     renderPinButton();
     if (isTauri && !state.isPinned) invoke('set_always_on_top', { pinned: false }).catch(() => {});
+    syncPlatform();
     syncAutoStart();
     applyChangesHeight(settings.changesHeight);
 
@@ -3730,6 +3794,12 @@ window.SideGit = Object.assign(window.SideGit || {}, {
   markSelection, beginDiffRequest, hasRepo, updateCommitState, undoLastCommit, openWorkingDiff, setExpanded,
   hasDraft: () => [$('commitMessage').value, ...drafts.values()].some((text) => text.trim()),
   openLogWindow, selectedFilesInGroup, stageFiles, unstageFiles, clearChangeSelection,
+  applyPlatformUI,
+});
+Object.defineProperties(window.SideGit, {
+  isMac: { get: () => isMac, enumerable: true, configurable: true },
+  modKey: { get: () => modKey(), enumerable: true, configurable: true },
+  fileManagerName: { get: () => fileManagerName(), enumerable: true, configurable: true },
 });
 
 init();
