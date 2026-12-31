@@ -1024,7 +1024,11 @@ mod tests {
         let new_exe = app_bundle_executable(&src_root.join("SideGit.app"), std::ffi::OsStr::new("sidegit"));
         std::fs::create_dir_all(new_exe.parent().unwrap()).unwrap();
         let true_bin = if Path::new("/usr/bin/true").exists() { "/usr/bin/true" } else { "/bin/true" };
-        for (new, reason) in [(b"not an exe".to_vec(), "起動できません"), (std::fs::read(true_bin).unwrap(), "起動直後に終了")] {
+        // シバンに存在しないインタプリタを指定し、/bin/sh フォールバックではなく spawn 失敗 (ENOENT) を確実に起こす
+        for (new, reason) in [
+            (b"#!/nonexistent/sidegit-interpreter\n".to_vec(), "起動できません"),
+            (std::fs::read(true_bin).unwrap(), "起動直後に終了"),
+        ] {
             std::fs::write(&new_exe, &new).unwrap();
             #[cfg(unix)]
             {
